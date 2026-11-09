@@ -1,14 +1,18 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:sevanest_worker_app/app/route_names.dart';
 import 'package:sevanest_worker_app/app/verification_route_guard.dart';
 import 'package:sevanest_worker_app/features/auth/presentation/screens/login_screen.dart';
 import 'package:sevanest_worker_app/features/auth/presentation/screens/otp_verification_screen.dart';
+import 'package:sevanest_worker_app/features/auth/presentation/screens/register_screen.dart';
 import 'package:sevanest_worker_app/features/auth/presentation/screens/splash_screen.dart';
 import 'package:sevanest_worker_app/features/home/presentation/screens/worker_home_screen.dart';
 import 'package:sevanest_worker_app/features/jobs/data/models/job_opportunity_model.dart';
 import 'package:sevanest_worker_app/features/jobs/presentation/screens/interview_schedule_screen.dart';
 import 'package:sevanest_worker_app/features/jobs/presentation/screens/jobs_opportunity_list_screen.dart';
+import 'package:sevanest_worker_app/features/onboarding/presentation/screens/address_screen.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/screens/onboarding_wizard_screen.dart';
+import 'package:sevanest_worker_app/features/onboarding/presentation/screens/personal_details_screen.dart';
+import 'package:sevanest_worker_app/features/onboarding/presentation/screens/work_experience_screen.dart';
 import 'package:sevanest_worker_app/features/profile/presentation/screens/documents_verification_screen.dart';
 import 'package:sevanest_worker_app/features/verification/presentation/screens/verification_status_screen.dart';
 import 'package:sevanest_worker_app/features/work_profile/presentation/screens/work_profile_screen.dart';
@@ -31,11 +35,35 @@ abstract final class AppRouter {
           builder: (_) => const LoginScreen(),
         );
 
+      case RouteNames.register:
+        return MaterialPageRoute<void>(
+          settings: settings,
+          builder: (_) => const RegisterScreen(),
+        );
+
       case RouteNames.otpVerification:
         final mobile = settings.arguments as String?;
         return MaterialPageRoute<void>(
           settings: settings,
           builder: (_) => OtpVerificationScreen(mobileNumber: mobile),
+        );
+
+      case RouteNames.personalDetails:
+        return MaterialPageRoute<void>(
+          settings: settings,
+          builder: (_) => const PersonalDetailsScreen(),
+        );
+
+      case RouteNames.address:
+        return MaterialPageRoute<void>(
+          settings: settings,
+          builder: (_) => const AddressScreen(),
+        );
+
+      case RouteNames.workExperience:
+        return MaterialPageRoute<void>(
+          settings: settings,
+          builder: (_) => const WorkExperienceScreen(),
         );
 
       case RouteNames.onboarding:

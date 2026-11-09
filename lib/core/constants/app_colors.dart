@@ -30,11 +30,31 @@ abstract final class AppColors {
 
   // Status & Badges
   static const Color success = Color(0xFF059669); // Emerald 600
+  static const Color successStrong = Color(0xFF15803D); // Emerald 700
   static const Color successLight = Color(0xFFECFDF5); // Emerald 50
   static const Color warning = Color(0xFFD97706); // Amber 600
+  static const Color warningStrong = Color(0xFFB45309); // Amber 700
   static const Color warningLight = Color(0xFFFFFBEB); // Amber 50
   static const Color error = Color(0xFFDC2626); // Red 600
   static const Color errorLight = Color(0xFFFEF2F2); // Red 50
   static const Color info = Color(0xFF0284C7); // Sky 600
   static const Color infoLight = Color(0xFFF0F9FF); // Sky 50
+
+  // Canonical Figma Design System Tokens (index.css @theme)
+  static const Color navy = Color(0xFF1B3354); // Primary action & focus
+  static const Color ink = Color(0xFF1E3A5F);
+  static const Color teal = Color(0xFF0F766E); // Verification & accent
+  static const Color tealDark = Color(0xFF0D9488);
+  static const Color tealInk = Color(0xFF115E59);
+  static const Color tealDeep = Color(0xFF042F2E);
+  static const Color tealTint = Color(0xFFEEF7F4);
+  static const Color canvas = Color(0xFFFAF8F5); // Warm background canvas
+  static const Color warm = Color(0xFFF8F5EE); // Warm surface tint
+  static const Color surfaceSoft = Color(0xFFF5F7F9);
+  static const Color lineWarm = Color(0xFFE7E1D6);
+  static const Color lineStrong = Color(0xFFCBD5E1);
+  static const Color infoTint = Color(0xFFEEF4FF);
+  static const Color danger = Color(0xFFDC2626);
+  static const Color dangerStrong = Color(0xFFB91C1C);
+  static const Color dangerTint = Color(0xFFFEF2F2);
 }

@@ -5,8 +5,17 @@ abstract final class RouteNames {
   static const String splash = '/';
   static const String language = '/language';
   static const String login = '/login';
+  static const String register = '/register';
   static const String otpVerification = '/otp-verification';
   static const String onboarding = '/onboarding';
+  static const String profilePhoto = '/profile-photo';
+  static const String personalDetails = '/personal-details';
+  static const String address = '/address';
+  static const String workExperience = '/work-experience';
+  static const String workPreferences = '/work-preferences';
+  static const String availability = '/availability';
+  static const String kycUpload = '/kyc-upload';
+  static const String kycSuccess = '/kyc-success';
   static const String verificationStatus = '/verification-status';
 
   // Authenticated Shell & Primary Modules

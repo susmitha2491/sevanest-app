@@ -7,7 +7,11 @@ import 'package:sevanest_worker_app/features/verification/data/models/verificati
 
 abstract interface class OnboardingRepository {
   Future<WorkerProfileModel?> getProfile();
-  Future<void> createProfile({required String name});
+  Future<void> createProfile({
+    required String name,
+    String? dateOfBirth,
+    String? gender,
+  });
   Future<void> updateProfileStep(
     Map<String, dynamic> stepData, {
     String? defaultName,
@@ -113,11 +117,22 @@ class OnboardingRepositoryImpl implements OnboardingRepository {
   }
 
   @override
-  Future<void> createProfile({required String name}) async {
+  Future<void> createProfile({
+    required String name,
+    String? dateOfBirth,
+    String? gender,
+  }) async {
     try {
+      final body = <String, dynamic>{'name': name};
+      if (dateOfBirth != null && dateOfBirth.isNotEmpty) {
+        body['dateOfBirth'] = dateOfBirth;
+      }
+      if (gender != null && gender.isNotEmpty) {
+        body['gender'] = gender;
+      }
       await apiClient.post(
         '/api/v1/workers/me',
-        body: {'name': name},
+        body: body,
         requiresAuth: true,
       );
     } on ServerFailure catch (e) {

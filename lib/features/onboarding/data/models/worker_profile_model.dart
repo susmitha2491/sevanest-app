@@ -3,6 +3,8 @@ class WorkerProfileModel {
     required this.name,
     this.id,
     this.mobile,
+    this.dateOfBirth,
+    this.gender,
     this.onboardingStatus,
     this.experienceMonths,
     this.expectedSalary,
@@ -15,11 +17,14 @@ class WorkerProfileModel {
     this.criminalDeclaration,
     this.applicationReference,
     this.status,
+    this.createdAt,
   });
 
   final String? id;
   final String name;
   final String? mobile;
+  final String? dateOfBirth; // Format: YYYY-MM-DD
+  final String? gender; // 'MALE', 'FEMALE', 'OTHER', 'PREFER_NOT_TO_SAY'
   final String? onboardingStatus; // 'DRAFT', 'SUBMITTED'
   final int? experienceMonths;
   final dynamic expectedSalary;
@@ -32,12 +37,19 @@ class WorkerProfileModel {
   final CriminalDeclarationModel? criminalDeclaration;
   final String? applicationReference;
   final String? status;
+  final String? createdAt;
 
-  factory WorkerProfileModel.fromJson(Map<String, dynamic> json) {
+  factory WorkerProfileModel.fromJson(Map<String, dynamic> rawJson) {
+    final json = (rawJson['data'] is Map<String, dynamic>)
+        ? rawJson['data'] as Map<String, dynamic>
+        : rawJson;
     return WorkerProfileModel(
       id: json['id'] as String?,
-      name: (json['name'] ?? '') as String,
+      name: (json['name'] ?? json['fullName'] ?? json['workerName'] ?? '')
+          as String,
       mobile: json['mobile'] as String?,
+      dateOfBirth: (json['dateOfBirth'] ?? json['dob']) as String?,
+      gender: json['gender'] as String?,
       onboardingStatus: json['onboardingStatus'] as String?,
       experienceMonths: json['experienceMonths'] as int?,
       expectedSalary: json['expectedSalary'],
@@ -82,6 +94,7 @@ class WorkerProfileModel {
           : null,
       applicationReference: json['applicationReference'] as String?,
       status: json['status'] as String?,
+      createdAt: (json['createdAt'] ?? json['created_at']) as String?,
     );
   }
 
@@ -89,6 +102,8 @@ class WorkerProfileModel {
     if (id != null) 'id': id,
     'name': name,
     if (mobile != null) 'mobile': mobile,
+    if (dateOfBirth != null) 'dateOfBirth': dateOfBirth,
+    if (gender != null) 'gender': gender,
     if (onboardingStatus != null) 'onboardingStatus': onboardingStatus,
     if (experienceMonths != null) 'experienceMonths': experienceMonths,
     if (expectedSalary != null) 'expectedSalary': expectedSalary,
@@ -106,7 +121,50 @@ class WorkerProfileModel {
     if (applicationReference != null)
       'applicationReference': applicationReference,
     if (status != null) 'status': status,
+    if (createdAt != null) 'createdAt': createdAt,
   };
+
+  WorkerProfileModel copyWith({
+    String? id,
+    String? name,
+    String? mobile,
+    String? dateOfBirth,
+    String? gender,
+    String? onboardingStatus,
+    int? experienceMonths,
+    dynamic expectedSalary,
+    List<String>? languages,
+    WorkerAddressModel? address,
+    EmergencyContactModel? emergencyContact,
+    PreviousEmployerModel? previousEmployer,
+    List<String>? missingForSubmission,
+    List<String>? categoryIds,
+    CriminalDeclarationModel? criminalDeclaration,
+    String? applicationReference,
+    String? status,
+    String? createdAt,
+  }) {
+    return WorkerProfileModel(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      mobile: mobile ?? this.mobile,
+      dateOfBirth: dateOfBirth ?? this.dateOfBirth,
+      gender: gender ?? this.gender,
+      onboardingStatus: onboardingStatus ?? this.onboardingStatus,
+      experienceMonths: experienceMonths ?? this.experienceMonths,
+      expectedSalary: expectedSalary ?? this.expectedSalary,
+      languages: languages ?? this.languages,
+      address: address ?? this.address,
+      emergencyContact: emergencyContact ?? this.emergencyContact,
+      previousEmployer: previousEmployer ?? this.previousEmployer,
+      missingForSubmission: missingForSubmission ?? this.missingForSubmission,
+      categoryIds: categoryIds ?? this.categoryIds,
+      criminalDeclaration: criminalDeclaration ?? this.criminalDeclaration,
+      applicationReference: applicationReference ?? this.applicationReference,
+      status: status ?? this.status,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
 }
 
 class WorkerAddressModel {

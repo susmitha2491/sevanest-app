@@ -23,14 +23,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     super.dispose();
   }
 
-  Future<void> _handleContinue({bool isRegister = false}) async {
+  Future<void> _handleContinue() async {
     final raw = _mobileController.text.trim();
     if (raw.isEmpty) {
-      setState(
-        () => _mobileError = isRegister
-            ? 'Please enter your mobile number to register'
-            : 'Please enter your mobile number',
-      );
+      setState(() => _mobileError = 'Please enter your mobile number');
       return;
     }
     if (raw.length != 10) {
@@ -59,6 +55,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
+  Future<void> _handleRegister() async {
+    final raw = _mobileController.text.trim();
+    if (raw.length == 10) {
+      await _handleContinue();
+    } else {
+      Navigator.of(context).pushNamed(RouteNames.register, arguments: raw);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authStateProvider);
@@ -71,6 +76,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         elevation: 0,
         surfaceTintColor: Colors.transparent,
         automaticallyImplyLeading: false,
+        leading: Navigator.of(context).canPop()
+            ? IconButton(
+                icon: const Icon(
+                  Icons.arrow_back_ios_new_rounded,
+                  color: AppColors.textNavy,
+                  size: 20,
+                ),
+                tooltip: 'Back',
+                onPressed: () => Navigator.of(context).pop(),
+              )
+            : null,
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -104,37 +120,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             ),
           ],
         ),
-        actions: [
-          Container(
-            margin: const EdgeInsets.only(right: 16),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.borderLight),
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.language, size: 16, color: AppColors.textBody),
-                SizedBox(width: 4),
-                Text(
-                  'English',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.textHeadline,
-                  ),
-                ),
-                Icon(
-                  Icons.arrow_drop_down,
-                  size: 16,
-                  color: AppColors.textBody,
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -144,29 +129,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Brand Hero Card
+                // Brand Hero Logo
                 Center(
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 20),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.borderLight),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withAlpha(6),
-                          blurRadius: 8,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 20),
                     child: Image.asset(
                       'assets/images/sevanest_logo.png',
-                      height: 105,
+                      height: 115,
                       fit: BoxFit.contain,
                     ),
                   ),
@@ -266,23 +235,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             left: Radius.circular(7),
                           ),
                         ),
-                        child: const Row(
-                          children: [
-                            Text(
-                              '+91',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.primaryDark,
-                              ),
-                            ),
-                            SizedBox(width: 4),
-                            Icon(
-                              Icons.arrow_drop_down,
-                              size: 16,
-                              color: AppColors.primaryDark,
-                            ),
-                          ],
+                        child: const Text(
+                          '+91',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.primaryDark,
+                          ),
                         ),
                       ),
                       Expanded(
@@ -367,9 +326,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   height: 50,
                   child: ElevatedButton(
                     key: const Key('continueButton'),
-                    onPressed: isLoading
-                        ? null
-                        : () => _handleContinue(isRegister: false),
+                    onPressed: isLoading ? null : _handleContinue,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primary,
                       foregroundColor: Colors.white,
@@ -413,9 +370,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   height: 50,
                   child: OutlinedButton(
                     key: const Key('registerButton'),
-                    onPressed: isLoading
-                        ? null
-                        : () => _handleContinue(isRegister: true),
+                    onPressed: isLoading ? null : _handleRegister,
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppColors.primary,
                       side: const BorderSide(

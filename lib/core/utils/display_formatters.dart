@@ -101,6 +101,96 @@ abstract final class DisplayFormatters {
     final cleanPrefix = prefix.length == 4 ? prefix.toUpperCase() : 'SEVA';
     return '$cleanPrefix$eightDigits';
   }
+
+  /// Formats a technical booking UUID or ID into a clean, standardized, human-readable display reference
+  /// (e.g. #BK-01A1AF9A, #BK-7821).
+  /// Always preserves the underlying raw UUID for API calls.
+  static String formatBookingReference(
+    String? rawId, {
+    String? backendRef,
+  }) {
+    if (backendRef != null && backendRef.trim().isNotEmpty) {
+      final trimmed = backendRef.trim();
+      final uuidRegex = RegExp(r'^[#]?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}');
+      if (uuidRegex.hasMatch(trimmed)) {
+        final cleanUuid = trimmed.replaceFirst('#', '');
+        return '#BK-${cleanUuid.substring(0, 8).toUpperCase()}';
+      }
+      return trimmed.startsWith('#') ? trimmed : '#$trimmed';
+    }
+
+    if (rawId == null || rawId.trim().isEmpty) {
+      return '#BK-PENDING';
+    }
+
+    final trimmed = rawId.trim();
+
+    if (RegExp(r'^#?[A-Za-z]{2,4}-\d+').hasMatch(trimmed)) {
+      return trimmed.startsWith('#') ? trimmed : '#$trimmed';
+    }
+
+    final cleaned = trimmed.replaceFirst(RegExp(r'^(booking_|job_)'), '');
+
+    final uuidRegex = RegExp(r'^[#]?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}');
+    if (uuidRegex.hasMatch(cleaned)) {
+      final clean = cleaned.replaceFirst('#', '');
+      return '#BK-${clean.substring(0, 8).toUpperCase()}';
+    }
+
+    if (cleaned.length >= 8 && RegExp(r'^[0-9a-fA-F]+$').hasMatch(cleaned)) {
+      return '#BK-${cleaned.substring(0, 8).toUpperCase()}';
+    }
+
+    return cleaned.startsWith('#') ? cleaned : '#$cleaned';
+  }
+
+  /// Formats currency with the standard Indian Rupee symbol and Indian numbering format (e.g. ₹28,400).
+  static String formatCurrency(num? amount) {
+    if (amount == null) return '₹0';
+    final intValue = amount.round();
+    final isNegative = intValue < 0;
+    final absStr = intValue.abs().toString();
+    if (absStr.length <= 3) {
+      return '${isNegative ? '-' : ''}₹$absStr';
+    }
+    final lastThree = absStr.substring(absStr.length - 3);
+    final rest = absStr.substring(0, absStr.length - 3);
+    final buffer = StringBuffer();
+    for (int i = 0; i < rest.length; i++) {
+      if (i > 0 && (rest.length - i) % 2 == 0) {
+        buffer.write(',');
+      }
+      buffer.write(rest[i]);
+    }
+    buffer.write(',');
+    buffer.write(lastThree);
+    return '${isNegative ? '-' : ''}₹${buffer.toString()}';
+  }
+
+  /// Formats currency in compact notation with Indian Rupee symbol (e.g. ₹28.4K, ₹12K, ₹1.5L).
+  static String formatCurrencyCompact(num? amount) {
+    if (amount == null || amount == 0) return '₹0';
+    final isNegative = amount < 0;
+    final absVal = amount.abs();
+
+    if (absVal >= 100000) {
+      final inLakhs = absVal / 100000;
+      final formatted = inLakhs.toStringAsFixed(inLakhs % 1 == 0 ? 0 : 1);
+      return '${isNegative ? '-' : ''}₹${formatted}L';
+    }
+    if (absVal >= 1000) {
+      final inThousands = absVal / 1000;
+      final formatted = inThousands.toStringAsFixed(inThousands % 1 == 0 ? 0 : 1);
+      return '${isNegative ? '-' : ''}₹${formatted}K';
+    }
+    return '${isNegative ? '-' : ''}₹${absVal.toInt()}';
+  }
+
+  /// Formats ratings with a clean star symbol (e.g. 4.9 ★).
+  static String formatRating(num? score) {
+    if (score == null || score <= 0) return '0.0 ★';
+    return '${score.toDouble().toStringAsFixed(1)} ★';
+  }
 }
 
 extension DisplayLabelExtension on String? {

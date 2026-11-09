@@ -8,7 +8,8 @@ final tokenStorageProvider = Provider<TokenStorage>((ref) {
 });
 
 final draftStorageProvider = Provider<LocalDraftStorage>((ref) {
-  return SharedPreferencesDraftStorage();
+  final tokenStorage = ref.watch(tokenStorageProvider);
+  return SharedPreferencesDraftStorage(tokenStorage: tokenStorage);
 });
 
 final apiClientProvider = Provider<ApiClient>((ref) {

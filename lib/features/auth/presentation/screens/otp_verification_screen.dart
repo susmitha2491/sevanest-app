@@ -2,8 +2,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:sevanest_worker_app/app/onboarding_flow.dart';
 import 'package:sevanest_worker_app/app/route_names.dart';
 import 'package:sevanest_worker_app/core/config/app_config.dart';
+import 'package:sevanest_worker_app/core/config/core_providers.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
 import 'package:sevanest_worker_app/features/auth/presentation/state/auth_state.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
@@ -23,6 +25,7 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
   int _secondsRemaining = 30;
   Timer? _timer;
   String? _otpFieldError;
+  bool _isSubmitting = false;
 
   @override
   void initState() {
@@ -58,6 +61,9 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
   }
 
   Future<void> _handleVerify() async {
+    final authState = ref.read(authStateProvider);
+    if (authState.status == AuthStatus.loading || _isSubmitting) return;
+
     final otp = _otpController.text.trim();
     if (otp.length != 6) {
       setState(() {
@@ -66,11 +72,16 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
       return;
     }
 
-    final success = await ref.read(authStateProvider.notifier).verifyOtp(otp);
+    setState(() => _isSubmitting = true);
+    try {
+      final success = await ref.read(authStateProvider.notifier).verifyOtp(otp);
 
     if (!mounted) return;
 
     if (success) {
+      try {
+        await ref.read(draftStorageProvider).setFirstLaunchCompleted();
+      } catch (_) {}
       await ref.read(onboardingStateProvider.notifier).loadInitialProgress();
       final obState = ref.read(onboardingStateProvider);
 
@@ -104,14 +115,22 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
           debugPrint('[AUTH] Create worker profile on OTP notice: $e');
         }
         if (!mounted) return;
+        final resumeRoute = OnboardingFlow.resumeRoute(
+          obState.draftData,
+          obState.profile,
+        );
         Navigator.of(
           context,
-        ).pushNamedAndRemoveUntil(RouteNames.onboarding, (route) => false);
+        ).pushNamedAndRemoveUntil(resumeRoute, (route) => false);
       } else if (onboardingStatus == 'DRAFT') {
         // 2. DRAFT: Resume onboarding from correct saved step
+        final resumeRoute = OnboardingFlow.resumeRoute(
+          obState.draftData,
+          obState.profile,
+        );
         Navigator.of(
           context,
-        ).pushNamedAndRemoveUntil(RouteNames.onboarding, (route) => false);
+        ).pushNamedAndRemoveUntil(resumeRoute, (route) => false);
       } else if (onboardingStatus == 'SUBMITTED') {
         // 3. SUBMITTED: Navigate to Verification Status screen awaiting review,
         // unless already verified and activated by admin operations
@@ -133,9 +152,13 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
       } else {
         // 5. Other / fallback: follow documented workflow
         if (obState.currentStep < 7) {
+          final resumeRoute = OnboardingFlow.resumeRoute(
+            obState.draftData,
+            obState.profile,
+          );
           Navigator.of(
             context,
-          ).pushNamedAndRemoveUntil(RouteNames.onboarding, (route) => false);
+          ).pushNamedAndRemoveUntil(resumeRoute, (route) => false);
         } else {
           Navigator.of(context).pushNamedAndRemoveUntil(
             RouteNames.verificationStatus,
@@ -154,7 +177,12 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
         ),
       );
     }
+  } finally {
+    if (mounted) {
+      setState(() => _isSubmitting = false);
+    }
   }
+}
 
   Future<void> _handleResend() async {
     if (_secondsRemaining > 0) return;
@@ -191,7 +219,8 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authStateProvider);
-    final isLoading = authState.status == AuthStatus.loading;
+    final isLoading =
+        authState.status == AuthStatus.loading || _isSubmitting;
     final mobile = widget.mobileNumber ?? authState.pendingMobile ?? '';
 
     return Scaffold(
@@ -206,7 +235,13 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
             color: AppColors.textHeadline,
             size: 18,
           ),
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () {
+            if (Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+            } else {
+              Navigator.of(context).pushReplacementNamed(RouteNames.login);
+            }
+          },
         ),
         title: Row(
           mainAxisSize: MainAxisSize.min,
@@ -281,6 +316,19 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
                 ),
               ),
               const SizedBox(height: 12),
+
+              // Authentic Desk Phone Illustration (SevaNest-Worker-App)
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Image.asset(
+                    'assets/otp/otp-desk-phone.png',
+                    height: 64,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  ),
+                ),
+              ),
 
               // Title & Supporting info
               const Text(
@@ -491,9 +539,6 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
                               _otpFieldError = null;
                             }
                           });
-                          if (val.length == 6) {
-                            _handleVerify();
-                          }
                         },
                       ),
                     ),

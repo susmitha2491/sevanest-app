@@ -26,6 +26,7 @@ class OnboardingWizardState {
     this.draftData = const {},
     this.photoPath,
     this.errorMessage,
+    this.fieldErrors = const {},
     this.uploadProgress = 0.0,
   });
 
@@ -37,6 +38,7 @@ class OnboardingWizardState {
   final Map<String, dynamic> draftData;
   final String? photoPath;
   final String? errorMessage;
+  final Map<String, String> fieldErrors;
   final double uploadProgress;
 
   OnboardingWizardState copyWith({
@@ -47,8 +49,10 @@ class OnboardingWizardState {
     Map<String, dynamic>? draftData,
     String? photoPath,
     String? errorMessage,
+    Map<String, String>? fieldErrors,
     double? uploadProgress,
     bool clearError = false,
+    bool clearFieldErrors = false,
   }) {
     return OnboardingWizardState(
       currentStep: currentStep ?? this.currentStep,
@@ -58,6 +62,7 @@ class OnboardingWizardState {
       draftData: draftData ?? this.draftData,
       photoPath: photoPath ?? this.photoPath,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      fieldErrors: clearFieldErrors ? const {} : (fieldErrors ?? this.fieldErrors),
       uploadProgress: uploadProgress ?? this.uploadProgress,
     );
   }
@@ -133,6 +138,169 @@ class OnboardingNotifier extends Notifier<OnboardingWizardState> {
         isLoading: false,
         errorMessage: _userFriendlyErrorMessage(e),
       );
+    }
+  }
+
+  void clearFieldError(String field) {
+    if (!state.fieldErrors.containsKey(field)) return;
+    final updated = Map<String, String>.from(state.fieldErrors)..remove(field);
+    state = state.copyWith(fieldErrors: updated);
+  }
+
+  void clearErrors() {
+    state = state.copyWith(
+      errorMessage: null,
+      clearError: true,
+      clearFieldErrors: true,
+    );
+  }
+
+  void setFieldErrors(Map<String, String> errors) {
+    state = state.copyWith(fieldErrors: errors);
+  }
+
+  static String mapGenderFromBackend(String? raw) {
+    if (raw == null || raw.isEmpty) return '';
+    final clean = raw.trim().toUpperCase().replaceAll(' ', '_');
+    switch (clean) {
+      case 'FEMALE':
+        return 'Female';
+      case 'MALE':
+        return 'Male';
+      case 'OTHER':
+        return 'Other';
+      case 'PREFER_NOT_TO_SAY':
+        return 'Prefer not to say';
+      default:
+        return raw;
+    }
+  }
+
+  /// Step: work-experience. Persists experience months and languages.
+  Future<bool> saveExperienceAndLanguages({
+    required List<String> languageCodes,
+    required int experienceYears,
+    String? preferredLanguageCode,
+  }) async {
+    if (state.isLoading) return false;
+    state = state.copyWith(
+      isLoading: true,
+      clearError: true,
+      clearFieldErrors: true,
+    );
+    final preferred = preferredLanguageCode ??
+        (languageCodes.isNotEmpty ? languageCodes.first : 'en');
+    await saveStepDraft({
+      'languages': languageCodes,
+      'preferredLanguage': preferred,
+      'experienceYears': experienceYears,
+    });
+
+    final repo = ref.read(onboardingRepositoryProvider);
+    try {
+      await repo.updateProfileStep({
+        'experienceMonths': experienceYears * 12,
+        'languages': languageCodes.isEmpty ? ['en'] : languageCodes,
+        'preferredLanguage': preferred,
+      });
+      final updatedProfile = await repo.getProfile();
+      state = state.copyWith(
+        isLoading: false,
+        profile: updatedProfile ?? state.profile,
+      );
+      return true;
+    } catch (e) {
+      final fieldErrors =
+          e is ValidationFailure ? e.fieldErrors : const <String, String>{};
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: _userFriendlyErrorMessage(e),
+        fieldErrors: fieldErrors,
+      );
+      return false;
+    }
+  }
+
+  static String mapGenderToBackend(String raw) {
+    final clean = raw.trim().toUpperCase().replaceAll(' ', '_');
+    switch (clean) {
+      case 'FEMALE':
+        return 'FEMALE';
+      case 'MALE':
+        return 'MALE';
+      case 'OTHER':
+        return 'OTHER';
+      case 'PREFER_NOT_TO_SAY':
+        return 'PREFER_NOT_TO_SAY';
+      default:
+        return clean;
+    }
+  }
+
+  /// Saves Date of Birth, Gender, and Full Name to backend and local draft.
+  Future<bool> savePersonalDetails({
+    required String fullName,
+    required String dateOfBirth,
+    required String gender,
+  }) async {
+    if (state.isLoading) return false;
+    state = state.copyWith(
+      isLoading: true,
+      clearError: true,
+      clearFieldErrors: true,
+    );
+
+    final backendGender = mapGenderToBackend(gender);
+    final trimmedDob = dateOfBirth.trim();
+    final trimmedName = fullName.trim();
+
+    final stepData = <String, dynamic>{
+      'name': trimmedName,
+      'dateOfBirth': trimmedDob,
+      'gender': backendGender,
+    };
+    await saveStepDraft(stepData, nextStep: 4);
+
+    final repo = ref.read(onboardingRepositoryProvider);
+    try {
+      if (state.profile == null) {
+        await repo.createProfile(
+          name: trimmedName,
+          dateOfBirth: trimmedDob,
+          gender: backendGender,
+        );
+      }
+      await repo.updateProfileStep(
+        stepData,
+        defaultName: trimmedName,
+      );
+      final updatedProfile = await repo.getProfile();
+      final effectiveProfile = updatedProfile ??
+          (state.profile != null
+              ? state.profile!.copyWith(
+                  name: trimmedName,
+                  dateOfBirth: trimmedDob,
+                  gender: backendGender,
+                )
+              : WorkerProfileModel(
+                  name: trimmedName,
+                  dateOfBirth: trimmedDob,
+                  gender: backendGender,
+                ));
+      state = state.copyWith(
+        isLoading: false,
+        profile: effectiveProfile,
+      );
+      return true;
+    } catch (e) {
+      final fieldErrors =
+          e is ValidationFailure ? e.fieldErrors : const <String, String>{};
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: _userFriendlyErrorMessage(e),
+        fieldErrors: fieldErrors,
+      );
+      return false;
     }
   }
 
