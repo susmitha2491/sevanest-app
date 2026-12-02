@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "669725240903",
+    "project_id": "sevanest-ab168",
+    "storage_bucket": "sevanest-ab168.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:669725240903:android:ed01681ca1bef4cfb08b62",
+        "android_client_info": {
+          "package_name": "com.sevanest.worker.sevanest_worker_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAPuYVek9zzywQ7T3GS8JGNqAoOvZGNHqg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

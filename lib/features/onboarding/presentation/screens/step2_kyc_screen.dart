@@ -1,9 +1,12 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
 import 'package:sevanest_worker_app/core/errors/failures.dart';
+import 'package:sevanest_worker_app/core/utils/document_validation_utils.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/shared/widgets/responsive_layout.dart';
 
 class OnboardingStep2KycScreen extends ConsumerStatefulWidget {
   const OnboardingStep2KycScreen({
@@ -69,9 +72,26 @@ class _OnboardingStep2KycScreenState
     });
   }
 
+  bool _backendHasUploadedDoc(String checkType) {
+    final state = ref.read(onboardingStateProvider);
+    final chk = state.verificationStatus?.getCheck(checkType);
+    if (chk == null) return false;
+    if (chk.documents.any((d) => d.status.toUpperCase() == 'UPLOADED')) {
+      return true;
+    }
+    final st = chk.status.toUpperCase();
+    if (st == 'APPROVED' || st == 'SUBMITTED' || st == 'IN_REVIEW') return true;
+    return false;
+  }
+
   void _restoreKycState() {
     final state = ref.read(onboardingStateProvider);
     final draft = state.draftData;
+
+    final idDoc = state.getDocument('IDENTITY');
+    final addrDoc = state.getDocument('ADDRESS');
+    final polDoc = state.getDocument('POLICE_VERIFICATION');
+    final sklDoc = state.getDocument('SKILL_CERTIFICATE');
 
     // 1. Restore Aadhaar / Identity
     final aadhaarUploaded = (draft['isAadhaarUploaded'] as bool?) ?? false;
@@ -82,23 +102,20 @@ class _OnboardingStep2KycScreenState
     final aadhaarFilePath = draft['aadhaarFilePath'] as String?;
     final aadhaarDocId = draft['aadhaarDocId'] as String?;
 
-    bool verifiedAadhaarFromBackend = false;
-    if (state.verificationStatus?.checks != null) {
-      for (final check in state.verificationStatus!.checks) {
-        final type = check.checkType.toUpperCase();
-        final st = check.status.toUpperCase();
-        if (type == 'IDENTITY' && (st != 'NOT_SUBMITTED' && st != 'REJECTED')) {
-          verifiedAadhaarFromBackend = true;
-          break;
-        }
-      }
-    }
-
-    _isAadhaarUploaded = aadhaarUploaded || verifiedAadhaarFromBackend;
-    _aadhaarStatus = _isAadhaarUploaded ? aadhaarStatus : 'Pending upload';
-    _aadhaarFileName = aadhaarFileName;
-    _aadhaarFilePath = aadhaarFilePath;
-    _aadhaarDocId = aadhaarDocId;
+    final verifiedAadhaar = idDoc?.isUploaded == true ||
+        _backendHasUploadedDoc('IDENTITY') ||
+        aadhaarUploaded;
+    _isAadhaarUploaded = verifiedAadhaar;
+    _aadhaarStatus = _isAadhaarUploaded
+        ? (idDoc?.status == 'PENDING_SUBMIT'
+            ? 'Selected & Ready'
+            : (aadhaarStatus.contains('failed')
+                ? 'Uploaded & Confirmed'
+                : aadhaarStatus))
+        : 'Pending upload';
+    _aadhaarFileName = idDoc?.fileName ?? aadhaarFileName;
+    _aadhaarFilePath = idDoc?.localFilePath ?? aadhaarFilePath;
+    _aadhaarDocId = idDoc?.documentId ?? aadhaarDocId;
 
     // 2. Restore Address Proof
     final addressUploaded = (draft['isAddressProofUploaded'] as bool?) ?? false;
@@ -109,25 +126,20 @@ class _OnboardingStep2KycScreenState
     final addressFilePath = draft['addressProofFilePath'] as String?;
     final addressDocId = draft['addressProofDocId'] as String?;
 
-    bool verifiedAddressFromBackend = false;
-    if (state.verificationStatus?.checks != null) {
-      for (final check in state.verificationStatus!.checks) {
-        final type = check.checkType.toUpperCase();
-        final st = check.status.toUpperCase();
-        if (type == 'ADDRESS' && (st != 'NOT_SUBMITTED' && st != 'REJECTED')) {
-          verifiedAddressFromBackend = true;
-          break;
-        }
-      }
-    }
-
-    _isAddressProofUploaded = addressUploaded || verifiedAddressFromBackend;
+    final verifiedAddress = addrDoc?.isUploaded == true ||
+        _backendHasUploadedDoc('ADDRESS') ||
+        addressUploaded;
+    _isAddressProofUploaded = verifiedAddress;
     _addressProofStatus = _isAddressProofUploaded
-        ? addressStatus
+        ? (addrDoc?.status == 'PENDING_SUBMIT'
+            ? 'Selected & Ready'
+            : (addressStatus.contains('failed')
+                ? 'Uploaded & Confirmed'
+                : addressStatus))
         : 'Pending upload';
-    _addressProofFileName = addressFileName;
-    _addressProofFilePath = addressFilePath;
-    _addressProofDocId = addressDocId;
+    _addressProofFileName = addrDoc?.fileName ?? addressFileName;
+    _addressProofFilePath = addrDoc?.localFilePath ?? addressFilePath;
+    _addressProofDocId = addrDoc?.documentId ?? addressDocId;
 
     // 3. Restore Criminal Self-Declaration & Police Verification
     _criminalDeclarationConfirmed =
@@ -140,24 +152,20 @@ class _OnboardingStep2KycScreenState
     final policeFilePath = draft['policeFilePath'] as String?;
     final policeDocId = draft['policeDocId'] as String?;
 
-    bool verifiedPoliceFromBackend = false;
-    if (state.verificationStatus?.checks != null) {
-      for (final check in state.verificationStatus!.checks) {
-        final type = check.checkType.toUpperCase();
-        final st = check.status.toUpperCase();
-        if (type == 'POLICE_VERIFICATION' &&
-            (st != 'NOT_SUBMITTED' && st != 'REJECTED')) {
-          verifiedPoliceFromBackend = true;
-          break;
-        }
-      }
-    }
-
-    _isPoliceUploaded = policeUploaded || verifiedPoliceFromBackend;
-    _policeStatus = _isPoliceUploaded ? policeStatus : 'Pending upload';
-    _policeFileName = policeFileName;
-    _policeFilePath = policeFilePath;
-    _policeDocId = policeDocId;
+    final verifiedPolice = polDoc?.isUploaded == true ||
+        _backendHasUploadedDoc('POLICE_VERIFICATION') ||
+        policeUploaded;
+    _isPoliceUploaded = verifiedPolice;
+    _policeStatus = _isPoliceUploaded
+        ? (polDoc?.status == 'PENDING_SUBMIT'
+            ? 'Selected & Ready'
+            : (policeStatus.contains('failed')
+                ? 'Uploaded & Confirmed'
+                : policeStatus))
+        : 'Pending upload';
+    _policeFileName = polDoc?.fileName ?? policeFileName;
+    _policeFilePath = polDoc?.localFilePath ?? policeFilePath;
+    _policeDocId = polDoc?.documentId ?? policeDocId;
 
     // 4. Restore Skill Certificate / License
     final skillUploaded = (draft['isSkillUploaded'] as bool?) ?? false;
@@ -168,37 +176,89 @@ class _OnboardingStep2KycScreenState
     final skillFilePath = draft['skillFilePath'] as String?;
     final skillDocId = draft['skillDocId'] as String?;
 
-    bool verifiedSkillFromBackend = false;
-    if (state.verificationStatus?.checks != null) {
-      for (final check in state.verificationStatus!.checks) {
-        final type = check.checkType.toUpperCase();
-        final st = check.status.toUpperCase();
-        if (type == 'SKILL_CERTIFICATE' &&
-            (st != 'NOT_SUBMITTED' && st != 'REJECTED')) {
-          verifiedSkillFromBackend = true;
-          break;
-        }
-      }
-    }
-
-    _isSkillUploaded = skillUploaded || verifiedSkillFromBackend;
-    _skillStatus = _isSkillUploaded ? skillStatus : 'Optional upload';
-    _skillFileName = skillFileName;
-    _skillFilePath = skillFilePath;
-    _skillDocId = skillDocId;
+    final verifiedSkill = sklDoc?.isUploaded == true ||
+        _backendHasUploadedDoc('SKILL_CERTIFICATE') ||
+        skillUploaded;
+    _isSkillUploaded = verifiedSkill;
+    _skillStatus = _isSkillUploaded
+        ? (sklDoc?.status == 'PENDING_SUBMIT'
+            ? 'Selected & Ready'
+            : (skillStatus.contains('failed')
+                ? 'Uploaded & Confirmed'
+                : skillStatus))
+        : 'Optional upload';
+    _skillFileName = sklDoc?.fileName ?? skillFileName;
+    _skillFilePath = sklDoc?.localFilePath ?? skillFilePath;
+    _skillDocId = sklDoc?.documentId ?? skillDocId;
   }
 
   Future<void> _pickAndUploadDoc(String checkType) async {
     try {
-      final file = await _picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1600,
-        maxHeight: 1600,
-        imageQuality: 85,
-      );
-      if (file == null) return;
+      String filePath;
+      String fileName;
+      List<int> bytes;
 
-      final bytes = await file.readAsBytes();
+      if (checkType == 'IDENTITY') {
+        final result = await FilePicker.pickFile(
+          type: FileType.custom,
+          allowedExtensions: ['pdf'],
+        );
+        if (result == null || !mounted) return;
+
+        List<int> fileBytes;
+        try {
+          fileBytes = await result.readAsBytes();
+        } catch (e) {
+          if (!mounted) return;
+          setState(() {
+            _aadhaarError = DocumentValidationUtils.fileReadErrorMessage;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(DocumentValidationUtils.fileReadErrorMessage),
+              backgroundColor: AppColors.error,
+            ),
+          );
+          return;
+        }
+
+        if (!mounted) return;
+
+        final validation = DocumentValidationUtils.validateAadhaarPdf(
+          fileName: result.name,
+          bytes: fileBytes,
+          maxBytes: DocumentValidationUtils.maxFileSize5Mb,
+        );
+
+        if (!validation.isValid) {
+          setState(() {
+            _aadhaarError = validation.errorMessage;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(validation.errorMessage!),
+              backgroundColor: AppColors.error,
+            ),
+          );
+          return;
+        }
+
+        filePath = result.path ?? '';
+        fileName = result.name;
+        bytes = fileBytes;
+      } else {
+        final file = await _picker.pickImage(
+          source: ImageSource.gallery,
+          maxWidth: 1600,
+          maxHeight: 1600,
+          imageQuality: 85,
+        );
+        if (file == null || !mounted) return;
+        filePath = file.path;
+        fileName = file.name;
+        bytes = await file.readAsBytes();
+      }
+
       if (bytes.length > 5 * 1024 * 1024) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -212,7 +272,7 @@ class _OnboardingStep2KycScreenState
         return;
       }
 
-      final ext = file.name.toLowerCase();
+      final ext = fileName.toLowerCase();
       final contentType = ext.endsWith('.pdf')
           ? 'application/pdf'
           : (ext.endsWith('.png') ? 'image/png' : 'image/jpeg');
@@ -220,20 +280,20 @@ class _OnboardingStep2KycScreenState
       setState(() {
         if (checkType == 'IDENTITY') {
           _aadhaarStatus = 'Uploading...';
-          _aadhaarFileName = file.name;
-          _aadhaarFilePath = file.path;
+          _aadhaarFileName = fileName;
+          _aadhaarFilePath = filePath;
         } else if (checkType == 'ADDRESS') {
           _addressProofStatus = 'Uploading...';
-          _addressProofFileName = file.name;
-          _addressProofFilePath = file.path;
+          _addressProofFileName = fileName;
+          _addressProofFilePath = filePath;
         } else if (checkType == 'POLICE_VERIFICATION') {
           _policeStatus = 'Uploading...';
-          _policeFileName = file.name;
-          _policeFilePath = file.path;
+          _policeFileName = fileName;
+          _policeFilePath = filePath;
         } else if (checkType == 'SKILL_CERTIFICATE') {
           _skillStatus = 'Uploading...';
-          _skillFileName = file.name;
-          _skillFilePath = file.path;
+          _skillFileName = fileName;
+          _skillFilePath = filePath;
         }
       });
 
@@ -313,29 +373,18 @@ class _OnboardingStep2KycScreenState
         );
       }
 
-      await ref.read(onboardingStateProvider.notifier).saveStepDraft({
-        'isAadhaarUploaded': _isAadhaarUploaded,
-        'aadhaarStatus': _aadhaarStatus,
-        'aadhaarFileName': _aadhaarFileName,
-        'aadhaarFilePath': _aadhaarFilePath,
-        if (_aadhaarDocId != null) 'aadhaarDocId': _aadhaarDocId,
-        'isAddressProofUploaded': _isAddressProofUploaded,
-        'addressProofStatus': _addressProofStatus,
-        'addressProofFileName': _addressProofFileName,
-        'addressProofFilePath': _addressProofFilePath,
-        if (_addressProofDocId != null) 'addressProofDocId': _addressProofDocId,
-        'criminalSelfDeclarationConfirmed': _criminalDeclarationConfirmed,
-        'isPoliceUploaded': _isPoliceUploaded,
-        'policeStatus': _policeStatus,
-        'policeFileName': _policeFileName,
-        'policeFilePath': _policeFilePath,
-        if (_policeDocId != null) 'policeDocId': _policeDocId,
-        'isSkillUploaded': _isSkillUploaded,
-        'skillStatus': _skillStatus,
-        'skillFileName': _skillFileName,
-        'skillFilePath': _skillFilePath,
-        if (_skillDocId != null) 'skillDocId': _skillDocId,
-      });
+      // Record independently in unified state without wiping other documents
+      await ref.read(onboardingStateProvider.notifier).recordDocumentUpload(
+        checkType: checkType,
+        documentId: docId ?? 'draft_${DateTime.now().millisecondsSinceEpoch}',
+        localFilePath: filePath,
+        fileName: fileName,
+        fileSizeBytes: bytes.length,
+        contentType: contentType,
+        status: isDeferred ? 'PENDING_SUBMIT' : 'UPLOADED',
+        isUploaded: true,
+        isDeferred: isDeferred,
+      );
     } catch (e) {
       setState(() {
         if (checkType == 'IDENTITY') {
@@ -373,6 +422,12 @@ class _OnboardingStep2KycScreenState
             'Please upload at least your Identity (Aadhaar / Gov ID) document to continue.';
       });
       hasError = true;
+    } else if (_aadhaarFileName != null &&
+        !DocumentValidationUtils.isPdf(_aadhaarFileName)) {
+      setState(() {
+        _aadhaarError = DocumentValidationUtils.invalidPdfFormatMessage;
+      });
+      hasError = true;
     }
 
     if (!_criminalDeclarationConfirmed) {
@@ -399,24 +454,26 @@ class _OnboardingStep2KycScreenState
       'kycCompleted': true,
       'isAadhaarUploaded': _isAadhaarUploaded,
       'aadhaarStatus': _aadhaarStatus,
-      'aadhaarFileName': _aadhaarFileName,
-      'aadhaarFilePath': _aadhaarFilePath,
+      if (_aadhaarFileName != null) 'aadhaarFileName': _aadhaarFileName,
+      if (_aadhaarFilePath != null) 'aadhaarFilePath': _aadhaarFilePath,
       if (_aadhaarDocId != null) 'aadhaarDocId': _aadhaarDocId,
       'isAddressProofUploaded': _isAddressProofUploaded,
       'addressProofStatus': _addressProofStatus,
-      'addressProofFileName': _addressProofFileName,
-      'addressProofFilePath': _addressProofFilePath,
+      if (_addressProofFileName != null)
+        'addressProofFileName': _addressProofFileName,
+      if (_addressProofFilePath != null)
+        'addressProofFilePath': _addressProofFilePath,
       if (_addressProofDocId != null) 'addressProofDocId': _addressProofDocId,
       'criminalSelfDeclarationConfirmed': _criminalDeclarationConfirmed,
       'isPoliceUploaded': _isPoliceUploaded,
       'policeStatus': _policeStatus,
-      'policeFileName': _policeFileName,
-      'policeFilePath': _policeFilePath,
+      if (_policeFileName != null) 'policeFileName': _policeFileName,
+      if (_policeFilePath != null) 'policeFilePath': _policeFilePath,
       if (_policeDocId != null) 'policeDocId': _policeDocId,
       'isSkillUploaded': _isSkillUploaded,
       'skillStatus': _skillStatus,
-      'skillFileName': _skillFileName,
-      'skillFilePath': _skillFilePath,
+      if (_skillFileName != null) 'skillFileName': _skillFileName,
+      if (_skillFilePath != null) 'skillFilePath': _skillFilePath,
       if (_skillDocId != null) 'skillDocId': _skillDocId,
     }, nextStep: 3);
 
@@ -425,44 +482,109 @@ class _OnboardingStep2KycScreenState
 
   @override
   Widget build(BuildContext context) {
+    final obState = ref.watch(onboardingStateProvider);
+    final idDoc = obState.getDocument('IDENTITY');
+    final addrDoc = obState.getDocument('ADDRESS');
+    final polDoc = obState.getDocument('POLICE_VERIFICATION');
+    final sklDoc = obState.getDocument('SKILL_CERTIFICATE');
+
+    final bool isAadhaarDone = idDoc?.isUploaded == true ||
+        _backendHasUploadedDoc('IDENTITY') ||
+        _isAadhaarUploaded;
+    final bool isAddressDone = addrDoc?.isUploaded == true ||
+        _backendHasUploadedDoc('ADDRESS') ||
+        _isAddressProofUploaded;
+    final bool isPoliceDone = polDoc?.isUploaded == true ||
+        _backendHasUploadedDoc('POLICE_VERIFICATION') ||
+        _isPoliceUploaded;
+    final bool isSkillDone = sklDoc?.isUploaded == true ||
+        _backendHasUploadedDoc('SKILL_CERTIFICATE') ||
+        _isSkillUploaded;
+
+    final String currentAadhaarStatus = isAadhaarDone
+        ? (idDoc?.status == 'PENDING_SUBMIT'
+            ? 'Selected & Ready'
+            : (_aadhaarStatus.contains('failed')
+                ? _aadhaarStatus
+                : 'Uploaded & Confirmed'))
+        : _aadhaarStatus;
+    final String currentAddressStatus = isAddressDone
+        ? (addrDoc?.status == 'PENDING_SUBMIT'
+            ? 'Selected & Ready'
+            : (_addressProofStatus.contains('failed')
+                ? _addressProofStatus
+                : 'Uploaded & Confirmed'))
+        : _addressProofStatus;
+    final String currentPoliceStatus = isPoliceDone
+        ? (polDoc?.status == 'PENDING_SUBMIT'
+            ? 'Selected & Ready'
+            : (_policeStatus.contains('failed')
+                ? _policeStatus
+                : 'Uploaded & Confirmed'))
+        : _policeStatus;
+    final String currentSkillStatus = isSkillDone
+        ? (sklDoc?.status == 'PENDING_SUBMIT'
+            ? 'Selected & Ready'
+            : (_skillStatus.contains('failed')
+                ? _skillStatus
+                : 'Uploaded & Confirmed'))
+        : _skillStatus;
+
+    final String? resolvedAadhaarFileName = idDoc?.fileName ?? _aadhaarFileName;
+    final String? resolvedAddressFileName =
+        addrDoc?.fileName ?? _addressProofFileName;
+    final String? resolvedPoliceFileName =
+        polDoc?.fileName ?? _policeFileName;
+    final String? resolvedSkillFileName = sklDoc?.fileName ?? _skillFileName;
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 12.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Step Header
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.primarySurface,
-                  borderRadius: BorderRadius.circular(9999),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(
-                      Icons.verified_user_outlined,
-                      size: 12,
-                      color: AppColors.primaryDark,
+      padding: EdgeInsets.symmetric(
+        horizontal: ResponsiveLayout.horizontalPadding(context),
+        vertical: 12.0,
+      ),
+      child: ResponsiveContentContainer(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Step Header
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
                     ),
-                    SizedBox(width: 6),
-                    Text(
-                      'STEP 2 OF 6 • KYC',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.primaryDark,
-                        letterSpacing: 0.5,
-                      ),
+                    decoration: BoxDecoration(
+                      color: AppColors.primarySurface,
+                      borderRadius: BorderRadius.circular(9999),
                     ),
-                  ],
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.verified_user_outlined,
+                          size: 12,
+                          color: AppColors.primaryDark,
+                        ),
+                        SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            'STEP 2 OF 6 • KYC',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.primaryDark,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
               const Text(
                 '33% Done',
                 style: TextStyle(
@@ -554,10 +676,11 @@ class _OnboardingStep2KycScreenState
           // Document Tile 1: Aadhaar / Identity Proof
           _DocumentUploadCard(
             title: 'Identity Proof (Aadhaar / Gov ID)',
-            subtitle: 'Front and back or e-Aadhaar PDF (Required)',
-            status: _aadhaarStatus,
-            isUploaded: _isAadhaarUploaded,
-            fileName: _aadhaarFileName,
+            subtitle: 'Front and back or e-Aadhaar PDF *',
+            status: currentAadhaarStatus,
+            isUploaded: isAadhaarDone,
+            fileName: resolvedAadhaarFileName,
+            isRequired: true,
             onTap: () => _pickAndUploadDoc('IDENTITY'),
           ),
           if (_aadhaarError != null) ...[
@@ -596,10 +719,11 @@ class _OnboardingStep2KycScreenState
           // Document Tile 2: Residential Address Proof
           _DocumentUploadCard(
             title: 'Residential Address Proof',
-            subtitle: 'Electricity bill, Water bill, or Rental Agreement',
-            status: _addressProofStatus,
-            isUploaded: _isAddressProofUploaded,
-            fileName: _addressProofFileName,
+            subtitle: 'Electricity bill, Water bill, or Rental Agreement *',
+            status: currentAddressStatus,
+            isUploaded: isAddressDone,
+            fileName: resolvedAddressFileName,
+            isRequired: true,
             onTap: () => _pickAndUploadDoc('ADDRESS'),
           ),
           const SizedBox(height: 16),
@@ -638,13 +762,29 @@ class _OnboardingStep2KycScreenState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Criminal Record Self-Declaration',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.textHeadline,
-                        ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: const [
+                          Flexible(
+                            child: Text(
+                              'Criminal Record Self-Declaration',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.textHeadline,
+                              ),
+                            ),
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            '*',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.error,
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 4),
                       const Text(
@@ -696,9 +836,9 @@ class _OnboardingStep2KycScreenState
           _DocumentUploadCard(
             title: 'Police Clearance Certificate (PCC) / Declaration',
             subtitle: 'Upload official PCC or background clearance document',
-            status: _policeStatus,
-            isUploaded: _isPoliceUploaded,
-            fileName: _policeFileName,
+            status: currentPoliceStatus,
+            isUploaded: isPoliceDone,
+            fileName: resolvedPoliceFileName,
             onTap: () => _pickAndUploadDoc('POLICE_VERIFICATION'),
           ),
           const SizedBox(height: 16),
@@ -708,9 +848,9 @@ class _OnboardingStep2KycScreenState
             title: 'Skill Certificate / License (Optional)',
             subtitle:
                 'Vocational training, trade license, or culinary certificate',
-            status: _skillStatus,
-            isUploaded: _isSkillUploaded,
-            fileName: _skillFileName,
+            status: currentSkillStatus,
+            isUploaded: isSkillDone,
+            fileName: resolvedSkillFileName,
             onTap: () => _pickAndUploadDoc('SKILL_CERTIFICATE'),
           ),
           const SizedBox(height: 32),
@@ -737,11 +877,14 @@ class _OnboardingStep2KycScreenState
                         children: [
                           Icon(Icons.arrow_back_rounded, size: 16),
                           SizedBox(width: 6),
-                          Text(
-                            'Back',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
+                          Flexible(
+                            child: Text(
+                              'Back',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ],
@@ -767,11 +910,14 @@ class _OnboardingStep2KycScreenState
                     child: const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Text(
-                          'Next',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
+                        Flexible(
+                          child: Text(
+                            'Next',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                         SizedBox(width: 8),
@@ -784,6 +930,7 @@ class _OnboardingStep2KycScreenState
             ],
           ),
         ],
+        ),
       ),
     );
   }
@@ -797,6 +944,7 @@ class _DocumentUploadCard extends StatelessWidget {
     required this.isUploaded,
     this.fileName,
     required this.onTap,
+    this.isRequired = false,
   });
 
   final String title;
@@ -805,6 +953,7 @@ class _DocumentUploadCard extends StatelessWidget {
   final bool isUploaded;
   final String? fileName;
   final VoidCallback onTap;
+  final bool isRequired;
 
   @override
   Widget build(BuildContext context) {
@@ -835,13 +984,31 @@ class _DocumentUploadCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textHeadline,
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            title,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textHeadline,
+                            ),
+                          ),
+                        ),
+                        if (isRequired) ...[
+                          const SizedBox(width: 4),
+                          const Text(
+                            '*',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.error,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -854,20 +1021,24 @@ class _DocumentUploadCard extends StatelessWidget {
                   ],
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isUploaded
-                      ? AppColors.successLight
-                      : AppColors.primarySurface,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  status,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: isUploaded ? AppColors.success : AppColors.textMuted,
+              const SizedBox(width: 8),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isUploaded
+                        ? AppColors.successLight
+                        : AppColors.primarySurface,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    status,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: isUploaded ? AppColors.success : AppColors.textMuted,
+                    ),
                   ),
                 ),
               ),

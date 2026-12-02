@@ -16,6 +16,7 @@ void main() {
       expect(
         OnboardingFlow.resumeRoute(const {
           'profilePhotoPath': '/tmp/photo.jpg',
+          'profilePhotoConfirmed': true,
         }, null),
         RouteNames.personalDetails,
       );

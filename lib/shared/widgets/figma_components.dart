@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
+import 'package:sevanest_worker_app/shared/widgets/responsive_layout.dart';
 
 /// Reusable Figma-aligned primary and outline action buttons
 class FigmaButton extends StatelessWidget {
@@ -29,13 +30,14 @@ class FigmaButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (isOutline) {
-      return SizedBox(
-        width: double.infinity,
-        height: height,
+      return ResponsiveButtonBox(
+        minHeight: height,
         child: OutlinedButton(
           onPressed: isLoading ? null : onPressed,
           style: OutlinedButton.styleFrom(
             foregroundColor: textColor ?? AppColors.primary,
+            minimumSize: Size(64, height),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
             side: BorderSide(
               color: backgroundColor ?? AppColors.primary,
               width: 1.5,
@@ -55,16 +57,20 @@ class FigmaButton extends StatelessWidget {
                 )
               : Row(
                   mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     if (icon != null) ...[
                       Icon(icon, size: 18),
                       const SizedBox(width: 8),
                     ],
-                    Text(
-                      text,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
+                    Flexible(
+                      child: Text(
+                        text,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     if (showArrow) ...[
@@ -77,15 +83,16 @@ class FigmaButton extends StatelessWidget {
       );
     }
 
-    return SizedBox(
-      width: double.infinity,
-      height: height,
+    return ResponsiveButtonBox(
+      minHeight: height,
       child: ElevatedButton(
         onPressed: isLoading ? null : onPressed,
         style: ElevatedButton.styleFrom(
           backgroundColor: backgroundColor ?? AppColors.primary,
           foregroundColor: textColor ?? Colors.white,
           disabledBackgroundColor: AppColors.primary.withAlpha(160),
+          minimumSize: Size(64, height),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
           elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(10),
@@ -102,17 +109,21 @@ class FigmaButton extends StatelessWidget {
               )
             : Row(
                 mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   if (icon != null) ...[
                     Icon(icon, size: 18),
                     const SizedBox(width: 8),
                   ],
-                  Text(
-                    text,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.2,
+                  Flexible(
+                    child: Text(
+                      text,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.2,
+                      ),
                     ),
                   ),
                   if (showArrow) ...[
@@ -210,13 +221,15 @@ class FigmaPillBadge extends StatelessWidget {
             Icon(icon, size: fontSize + 3, color: textColor),
             const SizedBox(width: 5),
           ],
-          Text(
-            text,
-            style: TextStyle(
-              fontSize: fontSize,
-              fontWeight: FontWeight.w600,
-              color: textColor,
-              letterSpacing: 0.3,
+          Flexible(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: fontSize,
+                fontWeight: FontWeight.w600,
+                color: textColor,
+                letterSpacing: 0.3,
+              ),
             ),
           ),
         ],
@@ -251,21 +264,27 @@ class FigmaStepHeader extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'Step $stepNumber of $totalSteps',
-              style: const TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: AppColors.primary,
-                letterSpacing: 0.2,
+            Flexible(
+              child: Text(
+                'Step $stepNumber of $totalSteps',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.primary,
+                  letterSpacing: 0.2,
+                ),
               ),
             ),
-            Text(
-              '${(progress * 100).toInt()}% completed',
-              style: const TextStyle(
-                fontSize: 11,
-                color: AppColors.textSecondary,
-                fontWeight: FontWeight.w500,
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                '${(progress * 100).toInt()}% completed',
+                textAlign: TextAlign.end,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.textSecondary,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
           ],

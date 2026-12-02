@@ -1,5 +1,8 @@
+import 'package:sevanest_worker_app/core/utils/charge_basis.dart';
+
 class WorkProfileModel {
   const WorkProfileModel({
+    this.id,
     this.name = '',
     this.categoryIds = const [],
     this.categoryNames = const [],
@@ -8,10 +11,13 @@ class WorkProfileModel {
     this.areaIds = const [],
     this.areaNames = const [],
     this.expectedSalary = 0,
+    this.salaryPeriod,
     this.timeWindows = const [],
     this.engagementPreference = 'FULL_TIME',
+    this.createdAt,
   });
 
+  final String? id;
   final String name;
   final List<String> categoryIds;
   final List<String> categoryNames;
@@ -20,10 +26,26 @@ class WorkProfileModel {
   final List<String> areaIds;
   final List<String> areaNames;
   final int expectedSalary;
+
+  /// Backend-returned charge basis token (`DAY`, `HOUR`, `MONTH`), or `null`
+  /// when the backend omits it. Never defaults silently to `MONTH`.
+  final String? salaryPeriod;
   final List<Map<String, dynamic>> timeWindows;
   final String engagementPreference;
+  final String? createdAt;
+
+  ChargeBasis? get chargeBasis => ChargeBasis.tryParse(salaryPeriod);
+
+  String get formattedExpectedCharge => ChargeBasis.formatAmount(
+        amount: expectedSalary,
+        basis: chargeBasis,
+      );
+
+  String get expectedChargeLabel =>
+      chargeBasis?.expectedLabel ?? 'Expected Charge';
 
   WorkProfileModel copyWith({
+    String? id,
     String? name,
     List<String>? categoryIds,
     List<String>? categoryNames,
@@ -32,10 +54,13 @@ class WorkProfileModel {
     List<String>? areaIds,
     List<String>? areaNames,
     int? expectedSalary,
+    String? salaryPeriod,
     List<Map<String, dynamic>>? timeWindows,
     String? engagementPreference,
+    String? createdAt,
   }) {
     return WorkProfileModel(
+      id: id ?? this.id,
       name: name ?? this.name,
       categoryIds: categoryIds ?? this.categoryIds,
       categoryNames: categoryNames ?? this.categoryNames,
@@ -44,8 +69,10 @@ class WorkProfileModel {
       areaIds: areaIds ?? this.areaIds,
       areaNames: areaNames ?? this.areaNames,
       expectedSalary: expectedSalary ?? this.expectedSalary,
+      salaryPeriod: salaryPeriod ?? this.salaryPeriod,
       timeWindows: timeWindows ?? this.timeWindows,
       engagementPreference: engagementPreference ?? this.engagementPreference,
+      createdAt: createdAt ?? this.createdAt,
     );
   }
 
@@ -111,7 +138,11 @@ class WorkProfileModel {
         : (int.tryParse(json['expectedSalary']?.toString() ?? '') ?? 0);
 
     return WorkProfileModel(
-      name: json['name']?.toString() ?? '',
+      id: json['id']?.toString() ?? json['workerId']?.toString(),
+      name: json['name']?.toString() ??
+          json['fullName']?.toString() ??
+          json['workerName']?.toString() ??
+          '',
       categoryIds: categoryIds,
       categoryNames: categoryNames,
       experienceYears: exp is num
@@ -121,9 +152,13 @@ class WorkProfileModel {
       areaIds: areaIds,
       areaNames: areaNames,
       expectedSalary: salary,
+      salaryPeriod: ChargeBasis.fromJson(json)?.apiValue,
       timeWindows: timeWindows,
       engagementPreference:
           json['engagementPreference']?.toString() ?? 'FULL_TIME',
+      createdAt: json['createdAt']?.toString() ??
+          json['created_at']?.toString() ??
+          json['joinedDate']?.toString(),
     );
   }
 }

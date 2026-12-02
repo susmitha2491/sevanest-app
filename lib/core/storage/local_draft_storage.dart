@@ -51,6 +51,9 @@ class SharedPreferencesDraftStorage implements LocalDraftStorage {
     final prefs = await SharedPreferences.getInstance();
     final scopedKey = await _getDraftKey();
     await prefs.setString(scopedKey, jsonEncode(draft));
+    if (scopedKey != _keyDraft) {
+      await prefs.remove(_keyDraft);
+    }
   }
 
   @override

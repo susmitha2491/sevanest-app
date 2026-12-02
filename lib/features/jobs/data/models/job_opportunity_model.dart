@@ -1,3 +1,6 @@
+import 'package:sevanest_worker_app/core/utils/charge_basis.dart';
+import 'package:sevanest_worker_app/core/utils/display_formatters.dart';
+
 class JobOpportunityModel {
   const JobOpportunityModel({
     required this.id,
@@ -11,12 +14,15 @@ class JobOpportunityModel {
     required this.engagementType,
     required this.timings,
     required this.status,
+    this.budgetPeriod,
     this.responseDeadlineHours = 4,
     this.requirementNote = '',
     this.interviewDate,
     this.interviewTime,
     this.interviewLocation,
     this.startDate,
+    this.workerRespondedAt,
+    this.respondBy,
   });
 
   final String id;
@@ -27,16 +33,51 @@ class JobOpportunityModel {
   final String areaName;
   final String city;
   final int monthlyRate;
+
+  /// Backend `budgetPeriod` (`DAY`, `HOUR`, `MONTH`, `ONE_TIME`) when provided.
+  final String? budgetPeriod;
   final String engagementType;
   final String timings;
   final String
-  status; // 'NEW', 'PENDING_REVIEW', 'INTERVIEW_SET', 'CONFIRMED', 'ACTIVE', 'DECLINED'
+  status; // 'NEW', 'PENDING_REVIEW', 'MATCHED', 'INTERVIEW_SET', 'CONFIRMED', 'ACTIVE', 'DECLINED'
   final int responseDeadlineHours;
   final String requirementNote;
   final String? interviewDate;
   final String? interviewTime;
   final String? interviewLocation;
   final String? startDate;
+  final String? workerRespondedAt;
+  final String? respondBy;
+
+  ChargeBasis? get chargeBasis => ChargeBasis.tryParse(budgetPeriod);
+
+  String get rateShortUnit => chargeBasis?.shortUnit ?? '';
+
+  String get rateLongUnit => chargeBasis?.longUnit ?? 'per booking';
+
+  String get rateTitle => chargeBasis?.rateTitle ?? 'Agreed Rate';
+
+  String get formattedRate => ChargeBasis.formatAmount(
+        amount: monthlyRate,
+        basis: chargeBasis,
+      );
+
+  /// Returns true if the worker has already accepted or declined this opportunity.
+  bool get hasWorkerResponded =>
+      workerRespondedAt != null && workerRespondedAt!.trim().isNotEmpty;
+
+  /// A worker may only accept a booking while it is MATCHED to them and the
+  /// backend has not recorded a worker response yet.
+  bool get canWorkerAccept =>
+      status.toUpperCase() == 'MATCHED' && !hasWorkerResponded;
+
+  /// A pending opportunity is a MATCHED booking with no worker response yet.
+  bool get isPendingMatch => canWorkerAccept;
+
+  String get displayStatusLabel => DisplayFormatters.formatBookingStatus(
+        status,
+        hasWorkerResponded: hasWorkerResponded,
+      );
 
   JobOpportunityModel copyWith({
     String? id,
@@ -47,6 +88,7 @@ class JobOpportunityModel {
     String? areaName,
     String? city,
     int? monthlyRate,
+    String? budgetPeriod,
     String? engagementType,
     String? timings,
     String? status,
@@ -56,6 +98,8 @@ class JobOpportunityModel {
     String? interviewTime,
     String? interviewLocation,
     String? startDate,
+    String? workerRespondedAt,
+    String? respondBy,
   }) {
     return JobOpportunityModel(
       id: id ?? this.id,
@@ -66,6 +110,7 @@ class JobOpportunityModel {
       areaName: areaName ?? this.areaName,
       city: city ?? this.city,
       monthlyRate: monthlyRate ?? this.monthlyRate,
+      budgetPeriod: budgetPeriod ?? this.budgetPeriod,
       engagementType: engagementType ?? this.engagementType,
       timings: timings ?? this.timings,
       status: status ?? this.status,
@@ -76,6 +121,8 @@ class JobOpportunityModel {
       interviewTime: interviewTime ?? this.interviewTime,
       interviewLocation: interviewLocation ?? this.interviewLocation,
       startDate: startDate ?? this.startDate,
+      workerRespondedAt: workerRespondedAt ?? this.workerRespondedAt,
+      respondBy: respondBy ?? this.respondBy,
     );
   }
 
@@ -101,17 +148,32 @@ class JobOpportunityModel {
       resolvedArea = json['area'].toString();
     }
 
-    // Resolve rate (from monthlyRate or budgetMinMinor / budgetMaxMinor)
-    int resolvedRate = 9500;
+    // Resolve rate (from monthlyRate/monthlyPay or budgetMinMinor / budgetMaxMinor)
+    int resolvedRate = 0;
     if (json['monthlyRate'] is num) {
       resolvedRate = (json['monthlyRate'] as num).toInt();
+    } else if (json['monthlyPay'] is num) {
+      resolvedRate = (json['monthlyPay'] as num).toInt();
+    } else if (json['agreedRate'] is num) {
+      resolvedRate = (json['agreedRate'] as num).toInt();
     } else if (json['budgetMinMinor'] is num) {
       resolvedRate = ((json['budgetMinMinor'] as num) / 100).round();
     } else if (json['budgetMaxMinor'] is num) {
       resolvedRate = ((json['budgetMaxMinor'] as num) / 100).round();
     } else if (json['monthlyRate'] != null) {
-      resolvedRate = int.tryParse(json['monthlyRate'].toString()) ?? 9500;
+      resolvedRate = int.tryParse(json['monthlyRate'].toString()) ?? 0;
     }
+
+    final resolvedBudgetPeriod =
+        ChargeBasis.tryParse(
+          json['budgetPeriod'] ??
+              json['ratePeriod'] ??
+              json['chargeBasis'] ??
+              json['salaryPeriod'],
+        )?.apiValue ??
+        ((json['monthlyRate'] != null || json['monthlyPay'] != null)
+            ? ChargeBasis.monthly.apiValue
+            : null);
 
     // Resolve timings
     String resolvedTimings = '07:00 AM - 12:00 PM';
@@ -144,10 +206,10 @@ class JobOpportunityModel {
 
     return JobOpportunityModel(
       id: json['id']?.toString() ?? '',
-      bookingNumber:
-          json['bookingNumber']?.toString() ??
-          json['id']?.toString() ??
-          'BK-7821',
+      bookingNumber: DisplayFormatters.formatBookingReference(
+        json['id']?.toString(),
+        backendRef: json['bookingNumber']?.toString(),
+      ),
       serviceTitle:
           json['serviceTitle']?.toString() ??
           json['title']?.toString() ??
@@ -157,6 +219,7 @@ class JobOpportunityModel {
       areaName: resolvedArea,
       city: json['city']?.toString() ?? 'Hyderabad',
       monthlyRate: resolvedRate,
+      budgetPeriod: resolvedBudgetPeriod,
       engagementType: engagement,
       timings: resolvedTimings,
       status: json['status']?.toString() ?? 'NEW',
@@ -170,8 +233,15 @@ class JobOpportunityModel {
       interviewTime: resolvedInterviewTime,
       interviewLocation: json['interviewLocation']?.toString(),
       startDate:
+          json['requestedStartDate']?.toString() ??
           json['startDate']?.toString() ??
           json['scheduledAt']?.toString().split('T').first,
+      workerRespondedAt:
+          json['workerRespondedAt']?.toString() ??
+          json['worker_responded_at']?.toString() ??
+          json['respondedAt']?.toString(),
+      respondBy:
+          json['respondBy']?.toString() ?? json['respond_by']?.toString(),
     );
   }
 
@@ -185,6 +255,7 @@ class JobOpportunityModel {
       'areaName': areaName,
       'city': city,
       'monthlyRate': monthlyRate,
+      if (budgetPeriod != null) 'budgetPeriod': budgetPeriod,
       'engagementType': engagementType,
       'timings': timings,
       'status': status,
@@ -194,6 +265,8 @@ class JobOpportunityModel {
       'interviewTime': interviewTime,
       'interviewLocation': interviewLocation,
       'startDate': startDate,
+      'workerRespondedAt': workerRespondedAt,
+      'respondBy': respondBy,
     };
   }
 }

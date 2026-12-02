@@ -4,8 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/app/route_names.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
 import 'package:sevanest_worker_app/core/theme/app_theme.dart';
+import 'package:sevanest_worker_app/core/utils/age_validation_utils.dart';
+import 'package:sevanest_worker_app/core/utils/phone_number_utils.dart';
 import 'package:sevanest_worker_app/features/auth/presentation/state/auth_state.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/shared/widgets/responsive_layout.dart';
 import 'package:sevanest_worker_app/shared/widgets/sn_ui.dart';
 
 /// Worker onboarding step 4: "Tell us about yourself".
@@ -52,7 +55,7 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
         profileName.toLowerCase() != 'worker') {
       _nameController.text = profileName;
     }
-    
+
     // Restore Date of Birth from server profile or local draft
     final profileDob = (state.profile?.dateOfBirth ?? '').trim();
     final draftDob = (draft['dateOfBirth'] ?? '').toString().trim();
@@ -64,7 +67,9 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
     // Restore Gender from server profile or local draft
     final profileGender = (state.profile?.gender ?? '').trim();
     final draftGender = (draft['gender'] ?? '').toString().trim();
-    final effectiveGender = profileGender.isNotEmpty ? profileGender : draftGender;
+    final effectiveGender = profileGender.isNotEmpty
+        ? profileGender
+        : draftGender;
     _gender = OnboardingNotifier.mapGenderFromBackend(effectiveGender);
   }
 
@@ -76,7 +81,10 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
 
   String? get _mobile {
     final auth = ref.read(authStateProvider);
-    final mobile = auth.session?.mobile ?? auth.pendingMobile;
+    final mobile = auth.session?.mobile ??
+        auth.pendingMobile ??
+        ref.read(onboardingStateProvider).draftData['phone']?.toString() ??
+        ref.read(onboardingStateProvider).profile?.mobile;
     final digits = (mobile ?? '').replaceAll(RegExp(r'\D'), '');
     if (digits.length >= 10) {
       final last10 = digits.substring(digits.length - 10);
@@ -85,31 +93,21 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
     return mobile;
   }
 
-  bool get _isDobValid {
-    if (_dateOfBirth == null) return false;
-    final now = DateTime.now();
-    if (_dateOfBirth!.isAfter(now)) return false;
-    final eighteenYearsAgo = DateTime(now.year - 18, now.month, now.day);
-    return !_dateOfBirth!.isAfter(eighteenYearsAgo);
-  }
-
   bool _validateAll() {
     final name = _nameController.text.trim();
     if (name.isEmpty) {
       _nameError = 'Please enter your full name';
+    } else if (RegExp(r'\d').hasMatch(name)) {
+      _nameError = 'Full name cannot contain numbers';
+    } else if (!RegExp(r"^[a-zA-Z\s\.\'\-]+$").hasMatch(name)) {
+      _nameError = 'Name can only contain letters, spaces, and punctuation';
     } else if (name.length < 2) {
       _nameError = 'Name must be at least 2 characters';
     } else {
       _nameError = null;
     }
 
-    if (_dateOfBirth == null) {
-      _dobError = 'Please select your date of birth';
-    } else if (!_isDobValid) {
-      _dobError = 'Worker must be at least 18 years old and date cannot be in the future';
-    } else {
-      _dobError = null;
-    }
+    _dobError = AgeValidationUtils.validateDateOfBirth(_dateOfBirth);
 
     if (_gender.isEmpty) {
       _genderError = 'Please select your gender';
@@ -150,7 +148,9 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
       final msg = entry.value;
       if (key.contains('name')) {
         _nameError = msg;
-      } else if (key.contains('dob') || key.contains('birth') || key.contains('dateofbirth')) {
+      } else if (key.contains('dob') ||
+          key.contains('birth') ||
+          key.contains('dateofbirth')) {
         _dobError = msg;
       } else if (key.contains('gender')) {
         _genderError = msg;
@@ -160,8 +160,33 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
 
   Future<void> _pickDate() async {
     final now = DateTime.now();
-    final initial = _dateOfBirth ?? DateTime(now.year - 22, 1, 1);
+    final maxDob = AgeValidationUtils.getMaximumSelectableDob(now);
+    final minDob = AgeValidationUtils.getMinimumSelectableDob(now, 80);
+
+    // Ensure initial date is synchronized within [minDob, maxDob]
+    DateTime initial;
+    if (_dateOfBirth != null) {
+      if (_dateOfBirth!.isAfter(maxDob)) {
+        initial = maxDob;
+      } else if (_dateOfBirth!.isBefore(minDob)) {
+        initial = minDob;
+      } else {
+        initial = _dateOfBirth!;
+      }
+    } else {
+      final defaultAgeDate = DateTime(now.year - 22, now.month, now.day);
+      if (defaultAgeDate.isAfter(maxDob)) {
+        initial = maxDob;
+      } else if (defaultAgeDate.isBefore(minDob)) {
+        initial = minDob;
+      } else {
+        initial = defaultAgeDate;
+      }
+    }
+
     DateTime temp = initial;
+    String? sheetError;
+
     final picked = await showModalBottomSheet<DateTime>(
       context: context,
       backgroundColor: Colors.white,
@@ -169,58 +194,150 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => SizedBox(
-        height: 360,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 12, 4),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Select your date of birth',
-                      style: TextStyle(
-                        fontFamily: AppTheme.sans,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.navy,
+      builder: (ctx) {
+        final sheetHeight = (MediaQuery.sizeOf(ctx).height * 0.65).clamp(
+          260.0,
+          380.0,
+        );
+        return SafeArea(
+          top: false,
+          child: StatefulBuilder(
+            builder: (sheetContext, setSheetState) {
+              return SizedBox(
+                height: sheetHeight,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 16, 12, 4),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Select your date of birth',
+                              style: TextStyle(
+                                fontFamily: AppTheme.sans,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.navy,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            key: const Key('dobPickerDoneButton'),
+                            onPressed: () {
+                              final validationError =
+                                  AgeValidationUtils.validateDateOfBirth(
+                                temp,
+                                referenceDate: now,
+                              );
+                              if (validationError != null) {
+                                setSheetState(() {
+                                  sheetError = validationError;
+                                });
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(validationError),
+                                    backgroundColor: AppColors.danger,
+                                    duration: const Duration(seconds: 2),
+                                  ),
+                                );
+                                return;
+                              }
+                              Navigator.pop(ctx, temp);
+                            },
+                            child: const Text(
+                              'Done',
+                              style: TextStyle(
+                                fontFamily: AppTheme.sans,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.tealInk,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, temp),
-                    child: const Text(
-                      'Done',
-                      style: TextStyle(
-                        fontFamily: AppTheme.sans,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.tealInk,
+                    if (sheetError != null)
+                      Container(
+                        key: const Key('dobPickerSheetError'),
+                        width: double.infinity,
+                        margin: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 4,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.danger.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: AppColors.danger.withValues(alpha: 0.3),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              size: 16,
+                              color: AppColors.danger,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                sheetError!,
+                                style: const TextStyle(
+                                  fontFamily: AppTheme.sans,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.danger,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    Expanded(
+                      child: CupertinoDatePicker(
+                        key: const Key('dobCupertinoDatePicker'),
+                        mode: CupertinoDatePickerMode.date,
+                        initialDateTime: initial,
+                        minimumDate: minDob,
+                        maximumDate: maxDob,
+                        minimumYear: minDob.year,
+                        maximumYear: maxDob.year,
+                        onDateTimeChanged: (value) {
+                          temp = value;
+                          final err = AgeValidationUtils.validateDateOfBirth(
+                            value,
+                            referenceDate: now,
+                          );
+                          if (sheetError != err) {
+                            setSheetState(() {
+                              sheetError = err;
+                            });
+                          }
+                        },
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: CupertinoDatePicker(
-                mode: CupertinoDatePickerMode.date,
-                initialDateTime: initial,
-                minimumDate: DateTime(now.year - 80),
-                maximumDate: DateTime(now.year - 18, now.month, now.day),
-                onDateTimeChanged: (value) => temp = value,
-              ),
-            ),
-          ],
-        ),
-      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
     if (picked != null) {
+      final dobErr = AgeValidationUtils.validateDateOfBirth(picked, referenceDate: now);
       setState(() {
         _dateOfBirth = picked;
-        _dobError = null;
+        _dobError = dobErr;
       });
-      ref.read(onboardingStateProvider.notifier).clearFieldError('dateOfBirth');
+      if (dobErr == null) {
+        ref.read(onboardingStateProvider.notifier).clearFieldError('dateOfBirth');
+      }
     }
   }
 
@@ -252,10 +369,13 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
         });
         _scrollToFirstError();
       }
-      final error = obState.errorMessage;
+      final error = PhoneNumberUtils.sanitizeErrorMessage(
+        obState.errorMessage,
+        defaultMessage: 'Could not save your details. Please retry.',
+      );
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(error ?? 'Could not save your details. Please retry.'),
+          content: Text(error),
           backgroundColor: AppColors.danger,
         ),
       );
@@ -266,7 +386,8 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
   Widget build(BuildContext context) {
     return OnboardingShell(
       stepId: 'personal-details',
-      onBack: () => Navigator.of(context).pushReplacementNamed(RouteNames.profilePhoto),
+      onBack: () =>
+          Navigator.of(context).pushReplacementNamed(RouteNames.profilePhoto),
       title: 'Tell us about yourself',
       subtitle: 'These details create your worker profile.',
       footer: SnPrimaryButton(
@@ -307,7 +428,9 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
                   onChanged: (_) {
                     if (_nameError != null) {
                       setState(() => _nameError = null);
-                      ref.read(onboardingStateProvider.notifier).clearFieldError('name');
+                      ref
+                          .read(onboardingStateProvider.notifier)
+                          .clearFieldError('name');
                     } else {
                       setState(() {});
                     }
@@ -329,6 +452,13 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
                             },
                           ),
                     errorText: _nameError,
+                    errorMaxLines: 3,
+                    errorStyle: const TextStyle(
+                      fontFamily: AppTheme.sans,
+                      fontSize: 12,
+                      height: 1.3,
+                      color: AppColors.danger,
+                    ),
                   ),
                 ),
               ],
@@ -346,8 +476,8 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
           ),
           const SizedBox(height: 6),
           Container(
-            height: 56,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            constraints: const BoxConstraints(minHeight: 56),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             decoration: BoxDecoration(
               color: AppColors.surfaceSoft,
               borderRadius: BorderRadius.circular(14),
@@ -355,6 +485,12 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
             ),
             child: Row(
               children: [
+                const Icon(
+                  Icons.lock_outline_rounded,
+                  size: 18,
+                  color: AppColors.textMuted,
+                ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     _mobile ?? 'Verified during sign in',
@@ -367,8 +503,9 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
                   ),
                 ),
                 TextButton(
-                  onPressed: () =>
-                      Navigator.of(context).pushReplacementNamed(RouteNames.login),
+                  onPressed: () => Navigator.of(
+                    context,
+                  ).pushReplacementNamed(RouteNames.login),
                   child: const Text(
                     'Change',
                     style: TextStyle(
@@ -382,14 +519,28 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 4),
-          const Text(
-            'Used for sign-in and important account updates.',
-            style: TextStyle(
-              fontFamily: AppTheme.sans,
-              fontSize: 12,
-              color: AppColors.textMuted,
-            ),
+          const SizedBox(height: 6),
+          const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.info_outline_rounded,
+                size: 14,
+                color: AppColors.textMuted,
+              ),
+              SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'This mobile number is verified via OTP and locked for security. Tap Change to register or log in with a different number.',
+                  style: TextStyle(
+                    fontFamily: AppTheme.sans,
+                    fontSize: 12,
+                    color: AppColors.textMuted,
+                    height: 1.3,
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 16),
           KeyedSubtree(
@@ -402,13 +553,18 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
                   borderRadius: BorderRadius.circular(14),
                   onTap: _pickDate,
                   child: Container(
-                    height: 56,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    constraints: const BoxConstraints(minHeight: 56),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
-                        color: _dobError != null ? AppColors.danger : AppColors.borderLight,
+                        color: _dobError != null
+                            ? AppColors.danger
+                            : AppColors.borderLight,
                       ),
                     ),
                     child: Row(
@@ -467,34 +623,70 @@ class _PersonalDetailsScreenState extends ConsumerState<PersonalDetailsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const SnFieldLabel('Gender', required: true),
-                GridView.count(
-                  crossAxisCount: 2,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  mainAxisSpacing: 10,
-                  crossAxisSpacing: 10,
-                  childAspectRatio: 2.7,
-                  children: _genders.map((gender) {
-                    final selected = _gender == gender;
-                    final icon = switch (gender) {
-                      'Female' => Icons.female_rounded,
-                      'Male' => Icons.male_rounded,
-                      'Other' => Icons.brightness_7_rounded,
-                      _ => Icons.visibility_off_outlined,
-                    };
-                    return SnSelectionCard(
-                      label: gender,
-                      icon: icon,
-                      selected: selected,
-                      onTap: () {
-                        setState(() {
-                          _gender = gender;
-                          _genderError = null;
-                        });
-                        ref.read(onboardingStateProvider.notifier).clearFieldError('gender');
-                      },
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final stack = ResponsiveLayout.shouldStackColumns(
+                      context,
+                      availableWidth: constraints.maxWidth,
+                      minTwoColumnWidth: 300,
                     );
-                  }).toList(),
+                    Widget buildCard(String gender) {
+                      final selected = _gender == gender;
+                      final icon = switch (gender) {
+                        'Female' => Icons.female_rounded,
+                        'Male' => Icons.male_rounded,
+                        'Other' => Icons.brightness_7_rounded,
+                        _ => Icons.visibility_off_outlined,
+                      };
+                      return SnSelectionCard(
+                        label: gender,
+                        icon: icon,
+                        selected: selected,
+                        onTap: () {
+                          setState(() {
+                            _gender = gender;
+                            _genderError = null;
+                          });
+                          ref
+                              .read(onboardingStateProvider.notifier)
+                              .clearFieldError('gender');
+                        },
+                      );
+                    }
+
+                    if (stack) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var i = 0; i < _genders.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 10),
+                            buildCard(_genders[i]),
+                          ],
+                        ],
+                      );
+                    }
+
+                    return Column(
+                      children: [
+                        for (var i = 0; i < _genders.length; i += 2) ...[
+                          if (i > 0) const SizedBox(height: 10),
+                          IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(child: buildCard(_genders[i])),
+                                const SizedBox(width: 10),
+                                if (i + 1 < _genders.length)
+                                  Expanded(child: buildCard(_genders[i + 1]))
+                                else
+                                  const Spacer(),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
                 ),
                 if (_genderError != null)
                   Padding(

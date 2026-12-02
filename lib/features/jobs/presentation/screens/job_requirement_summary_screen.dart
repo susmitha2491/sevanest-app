@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
+import 'package:sevanest_worker_app/core/utils/display_formatters.dart';
 import 'package:sevanest_worker_app/features/jobs/data/models/job_opportunity_model.dart';
 import 'package:sevanest_worker_app/features/jobs/data/repositories/jobs_repository_impl.dart';
-import 'package:sevanest_worker_app/features/jobs/presentation/screens/interview_schedule_screen.dart';
+import 'package:sevanest_worker_app/features/jobs/presentation/screens/booking_decision_result_screen.dart';
 import 'package:sevanest_worker_app/features/jobs/presentation/state/jobs_state.dart';
 
 class JobRequirementSummaryScreen extends ConsumerStatefulWidget {
@@ -25,6 +26,20 @@ class _JobRequirementSummaryScreenState
   bool get _isCancelled => _currentJob.status.toUpperCase() == 'CANCELLED';
   bool get _isUnavailable =>
       _isCancelled || _currentJob.status.toUpperCase() == 'DECLINED';
+  bool get _canRespond => _currentJob.canWorkerAccept;
+  bool get _isMatchedAccepted =>
+      _currentJob.status.toUpperCase() == 'MATCHED' &&
+      _currentJob.hasWorkerResponded;
+
+  String? get _responseDeadline {
+    final raw = _currentJob.respondBy;
+    if (raw == null || raw.trim().isEmpty) return null;
+    final parsed = DateTime.tryParse(raw)?.toLocal();
+    if (parsed == null) return raw;
+    final hour = parsed.hour.toString().padLeft(2, '0');
+    final minute = parsed.minute.toString().padLeft(2, '0');
+    return '${parsed.day}/${parsed.month}/${parsed.year} $hour:$minute';
+  }
 
   @override
   void initState() {
@@ -166,8 +181,30 @@ class _JobRequirementSummaryScreenState
                       _currentJob.id,
                       reason: reason.isNotEmpty ? reason : null,
                     );
-                if (mounted && success) {
-                  Navigator.pop(context);
+                if (mounted) {
+                  if (success) {
+                    Navigator.pushReplacement(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => BookingDecisionResultScreen(
+                          job: _currentJob,
+                          resultType: DecisionResultType.declined,
+                          reason: reason.isNotEmpty ? reason : null,
+                        ),
+                      ),
+                    );
+                  } else {
+                    final error = ref.read(jobsStateProvider).errorMessage;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          error ??
+                              'Failed to decline booking. Please try again.',
+                        ),
+                        backgroundColor: AppColors.error,
+                      ),
+                    );
+                  }
                 }
               },
               style: ElevatedButton.styleFrom(
@@ -199,7 +236,9 @@ class _JobRequirementSummaryScreenState
           ),
         ),
         content: const Text(
-          'Accepting reserves your schedule for this household immediately. You will be assigned a trial or direct interview session.',
+          'Accepting confirms that you are available for this job. The customer '
+          'will then schedule an interview or trial before the booking is '
+          'confirmed.',
           style: TextStyle(
             fontSize: 13,
             color: AppColors.textBody,
@@ -220,13 +259,28 @@ class _JobRequirementSummaryScreenState
               final updated = await ref
                   .read(jobsStateProvider.notifier)
                   .acceptJob(_currentJob.id);
-              if (mounted && updated != null) {
-                Navigator.pushReplacement(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => InterviewScheduleScreen(job: updated),
-                  ),
-                );
+              if (mounted) {
+                if (updated != null) {
+                  Navigator.pushReplacement(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => BookingDecisionResultScreen(
+                        job: updated,
+                        resultType: DecisionResultType.approved,
+                      ),
+                    ),
+                  );
+                } else {
+                  final error = ref.read(jobsStateProvider).errorMessage;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        error ?? 'Failed to accept booking. Please try again.',
+                      ),
+                      backgroundColor: AppColors.error,
+                    ),
+                  );
+                }
               }
             },
             style: ElevatedButton.styleFrom(
@@ -270,25 +324,29 @@ class _JobRequirementSummaryScreenState
               height: 24,
             ),
             const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Booking Details',
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.textHeadline,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Booking Details',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textHeadline,
+                    ),
                   ),
-                ),
-                Text(
-                  'Booking #${job.bookingNumber.isNotEmpty ? job.bookingNumber : job.id}',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: AppColors.textSecondary,
+                  Text(
+                    'Booking ${DisplayFormatters.formatBookingReference(job.id, backendRef: job.bookingNumber)}',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: AppColors.textSecondary,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
@@ -375,6 +433,57 @@ class _JobRequirementSummaryScreenState
                             ),
                           ],
 
+                          if (_isMatchedAccepted) ...[
+                            Container(
+                              width: double.infinity,
+                              margin: const EdgeInsets.only(bottom: 16),
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: AppColors.primarySurface,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: AppColors.primaryAccentPill,
+                                ),
+                              ),
+                              child: const Row(
+                                children: [
+                                  Icon(
+                                    Icons.check_circle_outline_rounded,
+                                    color: AppColors.primaryDark,
+                                    size: 24,
+                                  ),
+                                  SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Your acceptance is recorded',
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.bold,
+                                            color: AppColors.primaryDark,
+                                          ),
+                                        ),
+                                        SizedBox(height: 2),
+                                        Text(
+                                          'Waiting for the customer to schedule '
+                                          'an interview or trial. You will see '
+                                          'the request in Interview Requests.',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: AppColors.textBody,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+
                           if (_loadError != null && !_isUnavailable) ...[
                             Container(
                               width: double.infinity,
@@ -425,40 +534,52 @@ class _JobRequirementSummaryScreenState
                                   mainAxisAlignment:
                                       MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 4,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.primarySurface,
-                                        borderRadius: BorderRadius.circular(
-                                          9999,
+                                    Flexible(
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
                                         ),
-                                      ),
-                                      child: Text(
-                                        _isCancelled
-                                            ? 'CANCELLED'
-                                            : 'PENDING DIRECT REQUEST',
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold,
-                                          color: _isCancelled
-                                              ? AppColors.error
-                                              : AppColors.primaryDark,
-                                          letterSpacing: 0.5,
+                                        decoration: BoxDecoration(
+                                          color: AppColors.primarySurface,
+                                          borderRadius: BorderRadius.circular(
+                                            9999,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          _isCancelled
+                                              ? 'CANCELLED'
+                                              : _canRespond
+                                              ? 'PENDING DIRECT REQUEST'
+                                              : _currentJob.status
+                                                    .toUpperCase(),
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                            color: _isCancelled
+                                                ? AppColors.error
+                                                : AppColors.primaryDark,
+                                            letterSpacing: 0.5,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                    if (!_isUnavailable)
-                                      const Text(
-                                        'Expires in 3h 45m',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w500,
-                                          color: AppColors.textSecondary,
+                                    if (_canRespond &&
+                                        _responseDeadline != null) ...[
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        child: Text(
+                                          'Respond by $_responseDeadline',
+                                          textAlign: TextAlign.end,
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w500,
+                                            color: AppColors.textSecondary,
+                                          ),
                                         ),
                                       ),
+                                    ],
                                   ],
                                 ),
                                 const SizedBox(height: 12),
@@ -472,27 +593,31 @@ class _JobRequirementSummaryScreenState
                                 ),
                                 const SizedBox(height: 12),
                                 Container(
+                                  width: double.infinity,
                                   padding: const EdgeInsets.all(12),
                                   decoration: BoxDecoration(
                                     color: AppColors.primarySurface,
                                     borderRadius: BorderRadius.circular(8),
                                   ),
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
+                                  child: Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    alignment: WrapAlignment.spaceBetween,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
                                     children: [
-                                      const Column(
+                                      Column(
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
                                           Text(
-                                            'Monthly Retainer',
-                                            style: TextStyle(
+                                            job.rateTitle,
+                                            style: const TextStyle(
                                               fontSize: 11,
                                               color: AppColors.textBody,
                                             ),
                                           ),
-                                          Text(
+                                          const Text(
                                             'Guaranteed Escrow',
                                             style: TextStyle(
                                               fontSize: 10,
@@ -503,7 +628,7 @@ class _JobRequirementSummaryScreenState
                                         ],
                                       ),
                                       Text(
-                                        '₹${job.monthlyRate} / mo',
+                                        job.formattedRate,
                                         style: const TextStyle(
                                           fontSize: 20,
                                           fontWeight: FontWeight.bold,
@@ -653,7 +778,7 @@ class _JobRequirementSummaryScreenState
                         ),
                       ],
                     ),
-                    child: _isUnavailable
+                    child: !_canRespond
                         ? SizedBox(
                             width: double.infinity,
                             height: 48,

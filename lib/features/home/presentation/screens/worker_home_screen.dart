@@ -1,8 +1,10 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
+import 'package:sevanest_worker_app/features/active_work/presentation/screens/my_work_screen.dart';
 import 'package:sevanest_worker_app/features/home/presentation/screens/profile_tab_screen.dart';
 import 'package:sevanest_worker_app/features/jobs/presentation/screens/jobs_opportunity_list_screen.dart';
+import 'package:sevanest_worker_app/features/support/presentation/screens/support_screen.dart';
 
 class WorkerHomeScreen extends ConsumerStatefulWidget {
   final int initialTabIndex;
@@ -14,76 +16,224 @@ class WorkerHomeScreen extends ConsumerStatefulWidget {
 }
 
 class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
+  static const int _tabCount = 4;
+  static const double _floatingBarClearance = 80.0;
+
   late int _currentIndex;
+  late final List<Widget> _screens;
+
+  int _clampTabIndex(int index) => index.clamp(0, _tabCount - 1);
 
   @override
   void initState() {
     super.initState();
-    _currentIndex = widget.initialTabIndex;
+    _currentIndex = _clampTabIndex(widget.initialTabIndex);
+    _screens = <Widget>[
+      const JobsOpportunityListScreen(),
+      MyWorkScreen(onNavigateToJobs: () => _onTabSelected(0)),
+      const SupportScreen(),
+      const ProfileTabScreen(),
+    ];
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkerHomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTabIndex != oldWidget.initialTabIndex) {
+      final clamped = _clampTabIndex(widget.initialTabIndex);
+      if (clamped != _currentIndex) {
+        setState(() {
+          _currentIndex = clamped;
+        });
+      }
+    }
   }
 
   void _onTabSelected(int index) {
-    setState(() {
-      _currentIndex = index;
-    });
+    final clamped = _clampTabIndex(index);
+    if (_currentIndex != clamped) {
+      setState(() {
+        _currentIndex = clamped;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final screens = [
-      const JobsOpportunityListScreen(),
-      const Center(child: Text('My Work')),
-      const Center(child: Text('Support')),
-      const ProfileTabScreen(),
-    ];
+    final mediaQuery = MediaQuery.of(context);
 
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: IndexedStack(index: _currentIndex, children: screens),
-      bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          color: Colors.white,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withAlpha(10),
-              blurRadius: 10,
-              offset: const Offset(0, -2),
+    return PopScope(
+      canPop: _currentIndex == 0 || Navigator.of(context).canPop(),
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _currentIndex != 0) {
+          _onTabSelected(0);
+        }
+      },
+      child: Scaffold(
+      backgroundColor: AppColors.canvas,
+      body: Stack(
+        children: [
+          // Screen content with bottom inset for floating bar
+          Positioned.fill(
+            child: MediaQuery(
+              data: mediaQuery.copyWith(
+                padding: mediaQuery.padding.copyWith(
+                  bottom: mediaQuery.padding.bottom + _floatingBarClearance,
+                ),
+                viewPadding: mediaQuery.viewPadding.copyWith(
+                  bottom: mediaQuery.viewPadding.bottom + _floatingBarClearance,
+                ),
+              ),
+              child: IndexedStack(
+                index: _currentIndex,
+                children: _screens,
+              ),
             ),
-          ],
-        ),
-        child: BottomNavigationBar(
-          currentIndex: _currentIndex,
-          onTap: _onTabSelected,
-          type: BottomNavigationBarType.fixed,
-          backgroundColor: Colors.white,
-          selectedItemColor: AppColors.primary,
-          unselectedItemColor: AppColors.textMuted,
-          selectedFontSize: 11,
-          unselectedFontSize: 11,
-          selectedLabelStyle: const TextStyle(fontWeight: FontWeight.bold),
-          elevation: 0,
-          items: const [
-            BottomNavigationBarItem(
-              icon: Icon(Icons.work_outline_rounded),
-              activeIcon: Icon(Icons.work_rounded),
-              label: 'Jobs',
+          ),
+
+          // Apple-style Floating Segmented Dark Navy Pill Navigation Bar
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              child: Container(
+                padding: const EdgeInsets.only(left: 16, right: 16, bottom: 12),
+                alignment: Alignment.center,
+                child: Container(
+                  height: 60,
+                  constraints: const BoxConstraints(maxWidth: 390),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color.fromRGBO(21, 42, 72, 0.94),
+                    borderRadius: BorderRadius.circular(30),
+                    border: Border.all(
+                      color: Colors.white.withAlpha(36),
+                      width: 1,
+                    ),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color.fromRGBO(15, 35, 64, 0.35),
+                        blurRadius: 32,
+                        offset: Offset(0, 12),
+                      ),
+                      BoxShadow(
+                        color: Color.fromRGBO(255, 255, 255, 0.08),
+                        blurRadius: 1,
+                        offset: Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      _buildNavTab(
+                        index: 0,
+                        label: 'Jobs',
+                        icon: Icons.work_outline_rounded,
+                        activeIcon: Icons.work_rounded,
+                      ),
+                      _buildNavTab(
+                        index: 1,
+                        label: 'My Work',
+                        icon: Icons.calendar_today_outlined,
+                        activeIcon: Icons.calendar_today_rounded,
+                      ),
+                      _buildNavTab(
+                        index: 2,
+                        label: 'Support',
+                        icon: Icons.support_agent_outlined,
+                        activeIcon: Icons.support_agent_rounded,
+                      ),
+                      _buildNavTab(
+                        index: 3,
+                        label: 'Profile',
+                        icon: Icons.person_outline_rounded,
+                        activeIcon: Icons.person_rounded,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.calendar_today_outlined),
-              activeIcon: Icon(Icons.calendar_today_rounded),
-              label: 'My Work',
+          ),
+        ],
+      ),
+    ),
+    );
+  }
+
+  Widget _buildNavTab({
+    required int index,
+    required String label,
+    required IconData icon,
+    required IconData activeIcon,
+  }) {
+    final isActive = _currentIndex == index;
+
+    return Flexible(
+      fit: FlexFit.loose,
+      child: Semantics(
+        button: true,
+        selected: isActive,
+        label: label,
+        child: GestureDetector(
+          onTap: () => _onTabSelected(index),
+          behavior: HitTestBehavior.opaque,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOutCubic,
+            constraints: const BoxConstraints(minHeight: 46),
+            padding: EdgeInsets.symmetric(
+              horizontal: isActive ? 14 : 10,
+              vertical: 8,
             ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.support_agent_outlined),
-              activeIcon: Icon(Icons.support_agent_rounded),
-              label: 'Support',
+            decoration: BoxDecoration(
+              color: isActive ? Colors.white : Colors.transparent,
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: isActive
+                  ? [
+                      BoxShadow(
+                        color: Colors.black.withAlpha(45),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ]
+                  : null,
             ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.person_outline_rounded),
-              activeIcon: Icon(Icons.person_rounded),
-              label: 'Profile',
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    isActive ? activeIcon : icon,
+                    size: 20,
+                    color: isActive ? AppColors.navy : const Color(0xFFBAE6FD),
+                  ),
+                  if (isActive) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: const TextStyle(
+                        fontFamily: 'Inter',
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.navy,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ],
+          ),
         ),
       ),
     );

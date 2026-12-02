@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
+import 'package:sevanest_worker_app/core/utils/phone_number_utils.dart';
+import 'package:sevanest_worker_app/features/auth/presentation/state/auth_state.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/shared/widgets/responsive_layout.dart';
 
 class OnboardingStep4ReferenceScreen extends ConsumerStatefulWidget {
   const OnboardingStep4ReferenceScreen({
@@ -23,12 +26,12 @@ class OnboardingStep4ReferenceScreen extends ConsumerStatefulWidget {
 class _OnboardingStep4ReferenceScreenState
     extends ConsumerState<OnboardingStep4ReferenceScreen> {
   final _formKey = GlobalKey<FormState>();
+  String? _referencePhoneError;
   final _employerNameController = TextEditingController();
   final _employerPhoneController = TextEditingController();
   final _relationshipController = TextEditingController(
     text: 'Previous employer',
   );
-  final _picker = ImagePicker();
 
   String _referenceDocStatus = 'Optional upload';
   bool _isReferenceDocUploaded = false;
@@ -69,13 +72,31 @@ class _OnboardingStep4ReferenceScreenState
 
   Future<void> _pickAndUploadReferenceDoc() async {
     try {
-      final file = await _picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1600,
-        maxHeight: 1600,
-        imageQuality: 85,
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
       );
-      if (file == null) return;
+
+      if (file == null || !mounted) return;
+
+      final extension =
+          (file.extension ?? file.name.split('.').last).toLowerCase();
+      if (extension != 'pdf') {
+        _showUploadError(
+          'Only PDF files are accepted for work reference documents.',
+        );
+        return;
+      }
+
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) {
+        _showUploadError('The selected document is empty.');
+        return;
+      }
+      if (bytes.length > 10 * 1024 * 1024) {
+        _showUploadError('Work reference document must not exceed 10MB.');
+        return;
+      }
 
       setState(() {
         _referenceDocStatus = 'Uploading...';
@@ -83,14 +104,13 @@ class _OnboardingStep4ReferenceScreenState
         _referenceDocPath = file.path;
       });
 
-      final bytes = await file.readAsBytes();
       final repo = ref.read(onboardingRepositoryProvider);
 
       String? docId;
       try {
         final instruction = await repo.requestDocumentUpload(
           checkType: 'PREVIOUS_EMPLOYMENT',
-          contentType: 'image/jpeg',
+          contentType: 'application/pdf',
           sizeBytes: bytes.length,
         );
         docId = instruction.documentId;
@@ -119,10 +139,10 @@ class _OnboardingStep4ReferenceScreenState
         if (_referenceDocDocId != null) 'referenceDocDocId': _referenceDocDocId,
       });
     } catch (e) {
-      setState(() {
-        _referenceDocStatus = 'Upload failed. Tap to retry';
-      });
       if (mounted) {
+        setState(() {
+          _referenceDocStatus = 'Upload failed. Tap to retry';
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Failed to upload document: $e'),
@@ -133,7 +153,29 @@ class _OnboardingStep4ReferenceScreenState
     }
   }
 
+  void _showUploadError(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: AppColors.error),
+    );
+  }
+
   Future<void> _handleSaveAndNext() async {
+    setState(() => _referencePhoneError = null);
+
+    final registeredMobile = ref.read(authStateProvider).session?.mobile ??
+        ref.read(authStateProvider).pendingMobile ??
+        ref.read(onboardingStateProvider).draftData['mobile']?.toString() ??
+        ref.read(onboardingStateProvider).draftData['phone']?.toString() ??
+        ref.read(onboardingStateProvider).profile?.mobile;
+    final refereePhone = _employerPhoneController.text.trim();
+    if (PhoneNumberUtils.areSame(refereePhone, registeredMobile)) {
+      setState(() {
+        _referencePhoneError =
+            'Referee phone number cannot be the same as your registered mobile number.';
+      });
+      return;
+    }
+
     if (!_formKey.currentState!.validate()) return;
 
     final success = await ref
@@ -156,13 +198,14 @@ class _OnboardingStep4ReferenceScreenState
       });
       widget.onNext();
     } else {
-      final error = ref.read(onboardingStateProvider).errorMessage;
+      final error = PhoneNumberUtils.sanitizeErrorMessage(
+        ref.read(onboardingStateProvider).errorMessage,
+        defaultMessage:
+            'Failed to save reference details. Your draft has been preserved. Tap Next to retry.',
+      );
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            error ??
-                'Failed to save reference details. Your draft has been preserved. Tap Next to retry.',
-          ),
+          content: Text(error),
           backgroundColor: AppColors.error,
           behavior: SnackBarBehavior.floating,
         ),
@@ -175,7 +218,10 @@ class _OnboardingStep4ReferenceScreenState
     final isLoading = ref.watch(onboardingStateProvider).isLoading;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 12.0),
+      padding: EdgeInsets.symmetric(
+        horizontal: ResponsiveLayout.horizontalPadding(context),
+        vertical: 12.0,
+      ),
       child: Form(
         key: _formKey,
         child: Column(
@@ -296,10 +342,30 @@ class _OnboardingStep4ReferenceScreenState
                   const SizedBox(height: 6),
                   TextFormField(
                     controller: _employerNameController,
-                    validator: (v) => v == null || v.trim().isEmpty
-                        ? 'Reference name is required'
-                        : null,
+                    textCapitalization: TextCapitalization.words,
+                    validator: (v) {
+                      if (v == null || v.trim().isEmpty) {
+                        return 'Employer or referee name is required';
+                      }
+                      final trimmed = v.trim();
+                      if (RegExp(r'\d').hasMatch(trimmed)) {
+                        return 'Employer name cannot contain numbers';
+                      }
+                      if (!RegExp(r"^[a-zA-Z\s\.\'\-]+$").hasMatch(trimmed)) {
+                        return 'Name can only contain letters, spaces, and punctuation';
+                      }
+                      if (trimmed.length < 2) {
+                        return 'Name must be at least 2 characters';
+                      }
+                      return null;
+                    },
                     decoration: InputDecoration(
+                      errorMaxLines: 3,
+                      errorStyle: const TextStyle(
+                        fontSize: 12,
+                        height: 1.3,
+                        color: AppColors.danger,
+                      ),
                       hintText: 'e.g. Anand Sharma (Household employer)',
                       hintStyle: const TextStyle(
                         color: AppColors.textPlaceholder,
@@ -337,16 +403,73 @@ class _OnboardingStep4ReferenceScreenState
                   const SizedBox(height: 6),
                   TextFormField(
                     controller: _employerPhoneController,
+                    onChanged: (_) {
+                      if (_referencePhoneError != null) {
+                        setState(() => _referencePhoneError = null);
+                      }
+                    },
                     keyboardType: TextInputType.phone,
                     inputFormatters: [
                       FilteringTextInputFormatter.digitsOnly,
                       LengthLimitingTextInputFormatter(10),
                     ],
-                    validator: (v) => v == null || v.trim().length != 10
-                        ? 'Enter valid 10-digit mobile number'
-                        : null,
+                    validator: (v) {
+                      if (v == null || v.trim().length != 10) {
+                        return 'Enter valid 10-digit mobile number';
+                      }
+                      final digits = v.replaceAll(RegExp(r'\D'), '');
+                      if (digits.length != 10 ||
+                          !PhoneNumberUtils.isValidIndianMobile(digits)) {
+                        return 'Please enter a valid Indian mobile number starting with 6, 7, 8, or 9.';
+                      }
+                      final registeredMobile = ref.read(authStateProvider).session?.mobile ??
+                          ref.read(authStateProvider).pendingMobile ??
+                          ref.read(onboardingStateProvider).draftData['mobile']?.toString() ??
+                          ref.read(onboardingStateProvider).draftData['phone']?.toString() ??
+                          ref.read(onboardingStateProvider).profile?.mobile;
+                      if (PhoneNumberUtils.areSame(digits, registeredMobile)) {
+                        return 'Referee phone number cannot be the same as your registered mobile number.';
+                      }
+                      return null;
+                    },
                     decoration: InputDecoration(
-                      hintText: '10-digit number',
+                      prefixIcon: Padding(
+                        padding: const EdgeInsets.only(left: 12, right: 8),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: const [
+                            Text(
+                              '+91',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textNavy,
+                              ),
+                            ),
+                            SizedBox(width: 8),
+                            SizedBox(
+                              height: 18,
+                              child: VerticalDivider(
+                                width: 1,
+                                thickness: 1,
+                                color: AppColors.borderLight,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      prefixIconConstraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      errorMaxLines: 3,
+                      errorStyle: const TextStyle(
+                        fontSize: 12,
+                        height: 1.3,
+                        color: AppColors.danger,
+                      ),
+                      errorText: _referencePhoneError,
+                      hintText: '9876543210',
                       hintStyle: const TextStyle(
                         color: AppColors.textPlaceholder,
                         fontSize: 13,

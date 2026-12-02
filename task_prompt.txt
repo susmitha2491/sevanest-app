@@ -1,0 +1,153 @@
+<USER_REQUEST>
+# SevaNest Worker App – Authentication and Minimum Age Validation Audit & Fix
+
+Project:
+`C:\Users\DELL\Downloads\sevanest-app`
+
+Backend:
+`https://sevanest-backend.onrender.com/`
+
+## Objective
+
+Investigate and fix these two issues in the SevaNest Worker Mobile App:
+
+1. Any mobile number appears to be able to proceed through login.
+2. Worker registration must be restricted to people aged 18 or older.
+
+Follow the existing PRD and actual backend API contracts. Do not invent authentication behavior, endpoints, request fields, or age-related backend rules.
+
+## Phase 1 – Investigate Authentication
+
+Inspect the complete login and registration flow, including:
+
+- Login screen.
+- Authentication repository and service.
+- OTP request and verification.
+- Authentication state management.
+- Registration navigation.
+- Worker profile and dashboard access.
+- Existing development or test OTP bypasses.
+- Backend authentication endpoints and response contracts.
+
+Determine exactly what happens when:
+1. A registered worker enters their mobile number.
+2. An unregistered worker enters their mobile number.
+3. A random valid-format mobile number is entered.
+4. An incorrect OTP is entered.
+5. OTP verification is skipped or fails.
+6. The app is restarted without a valid session.
+
+Check whether the app is allowing access based only on entering a mobile number, whether OTP verification is being bypassed, or whether the backend is issuing an account/session incorrectly.
+
+## Phase 2 – Fix Authentication Correctly
+
+Expected behavior:
+
+- A registered worker must verify OTP before accessing their account.
+- An unregistered worker must be directed to the proper registration flow according to the existing backend contract.
+- An unregistered number must not access an existing worker profile or dashboard.
+- Invalid or unverified OTP must never establish an authenticated session.
+- Authentication tokens must only be stored after successful backend authentication.
+- Existing logout and session-expiry behavior must remain correct.
+- Development OTP bypasses, if any, must not be enabled in production builds.
+
+Use the actual backend authentication contract.
+
+Do not create fake users, mock successful OTP responses, or hardcode OTP values.
+
+## Phase 3 – Enforce Minimum Age of 18
+
+Inspect the PRD and actual backend worker registration/profile contracts.
+
+Find the existing date-of-birth field and determine where age validation belongs.
+
+Implement validation so that:
+
+- A worker must be at least 18 years old on the registration date.
+- A worker who is 17 or younger is rejected.
+- A future date of birth is rejected.
+- An invalid date is rejected.
+- Missing date of birth is rejected if required by the registration contract.
+- The age calculation correctly handles birthdays and leap years.
+
+Do not calculate age by simply subtracting birth year from the current year.
+
+Use the existing date-of-birth field and existing data model. Do not add a separate hardcoded age field.
+
+Display a clear message such as:
+
+"Workers must be at least 18 years old to register."
+
+Do not allow an underage worker to continue to final submission.
+
+## Phase 4 – Backend Enforcement
+
+Inspect the backend source or actual API documentation.
+
+Verify whether:
+- OTP verification is enforced server-side.
+- Registration requires a verified phone/session.
+- Worker profile access requires authentication.
+- Minimum age is enforced server-side.
+- Date of birth is validated during registration or profile submission.
+
+If backend enforcement is missing, do not pretend frontend validation is sufficient.
+
+Document the exact backend endpoint, validation rule, and backend team action required.
+
+Do not invent new endpoints or bypass existing authentication.
+
+## Phase 5 – Tests
+
+Add or update tests for:
+
+### Authentication
+- Registered number with valid OTP.
+- Unregistered number.
+- Invalid OTP.
+- OTP verification failure.
+- No session before OTP verification.
+- No dashboard access without authenticated session.
+- No development OTP bypass in production.
+
+### Age validation
+- Exactly 18 years old: accepted.
+- 17 years old: rejected.
+- 18th birthday today: accepted.
+- Birthday tomorrow: rejected.
+- Future date of birth: rejected.
+- Invalid date: rejected.
+- Missing date of birth: rejected when required.
+
+Run relevant unit and widget tests, full regression tests if practical, Flutter analyze, and production build.
+
+Do not modify tests merely to hide failures.
+
+## Phase 6 – Final Report
+
+Provide:
+1. Root cause of arbitrary-number login behavior.
+2. Whether OTP was actually verified or bypassed.
+3. Authentication changes made.
+4. Root cause of missing or weak age validation.
+5. Age validation changes made.
+6. Backend contract findings.
+7. Files modified.
+8. Test results.
+9. Any backend team action items.
+10. Whether both issues are fully fixed or still require backend/device verification.
+
+Important:
+This is a security-sensitive fix. Do not make the login screen appear secure while allowing unauthenticated access through another route. Preserve existing SevaNest architecture and avoid unrelated changes.
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-11-23T13:02:14+05:30.
+
+The user's current state is as follows:
+Other open documents:
+- c:\Users\DELL\Downloads\sevanest-app\lib\features\onboarding\presentation\state\onboarding_state.dart (LANGUAGE_UNSPECIFIED)
+- c:\Users\DELL\Downloads\sevanest-app\ios\Runner\AppDelegate.swift (LANGUAGE_UNSPECIFIED)
+- c:\Users\DELL\Downloads\sevanest-app\ios\Runner\Info.plist (LANGUAGE_UNSPECIFIED)
+- c:\Users\DELL\Downloads\sevanest-app\build\app\outputs\flutter-apk\app-release.apk (LANGUAGE_UNSPECIFIED)
+- c:\Users\DELL\Downloads\sevanest-app\docs\audit\TESTER_BUG_VERIFICATION_REPORT.md (LANGUAGE_UNSPECIFIED)
+</ADDITIONAL_METADATA>

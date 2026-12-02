@@ -1,11 +1,24 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/core/config/core_providers.dart';
 import 'package:sevanest_worker_app/core/errors/failures.dart';
+import 'package:sevanest_worker_app/core/services/fcm_service.dart';
+import 'package:sevanest_worker_app/core/utils/phone_number_utils.dart';
 import 'package:sevanest_worker_app/features/auth/data/models/auth_session.dart';
 import 'package:sevanest_worker_app/features/auth/data/repositories/auth_repository.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/features/work_profile/presentation/state/work_profile_state.dart';
+import 'package:sevanest_worker_app/features/ratings/presentation/state/ratings_state.dart';
+import 'package:sevanest_worker_app/features/active_work/presentation/state/work_booking_state.dart';
+import 'package:sevanest_worker_app/features/jobs/presentation/state/jobs_state.dart';
+import 'package:sevanest_worker_app/features/attendance/data/repositories/attendance_repository_impl.dart';
+import 'package:sevanest_worker_app/features/attendance/presentation/state/attendance_state.dart';
+import 'package:sevanest_worker_app/features/jobs/data/repositories/jobs_repository_impl.dart';
+import 'package:sevanest_worker_app/features/notifications/data/repositories/notifications_repository_impl.dart';
+import 'package:sevanest_worker_app/features/notifications/presentation/state/notifications_state.dart';
+import 'package:sevanest_worker_app/features/support/data/repositories/support_repository_impl.dart';
+import 'package:sevanest_worker_app/features/support/presentation/state/support_state.dart';
 
 final authRepositoryProvider = Provider<AuthRepository>((ref) {
   final apiClient = ref.watch(apiClientProvider);
@@ -86,6 +99,7 @@ class AuthNotifier extends Notifier<AuthState> {
           status: AuthStatus.authenticated,
           session: session,
         );
+        unawaited(ref.read(fcmServiceProvider).syncToken());
       } else {
         state = state.copyWith(status: AuthStatus.unauthenticated);
       }
@@ -128,13 +142,28 @@ class AuthNotifier extends Notifier<AuthState> {
 
       state = state.copyWith(
         status: AuthStatus.unauthenticated,
-        errorMessage: e.message,
+        errorMessage: PhoneNumberUtils.sanitizeErrorMessage(
+          e.message,
+          defaultMessage: 'Failed to send OTP. Please try again.',
+        ),
+      );
+      return false;
+    } on Failure catch (e) {
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: PhoneNumberUtils.sanitizeErrorMessage(
+          e.message,
+          defaultMessage: 'Failed to send OTP. Please try again.',
+        ),
       );
       return false;
     } catch (e) {
       state = state.copyWith(
         status: AuthStatus.unauthenticated,
-        errorMessage: e.toString().replaceFirst('Exception: ', ''),
+        errorMessage: PhoneNumberUtils.sanitizeErrorMessage(
+          e.toString().replaceFirst('Exception: ', ''),
+          defaultMessage: 'Failed to send OTP. Please try again.',
+        ),
       );
       return false;
     }
@@ -171,11 +200,13 @@ class AuthNotifier extends Notifier<AuthState> {
         return false;
       }
 
+      _resetWorkerScopedState();
       state = state.copyWith(
         status: AuthStatus.authenticated,
         session: session,
         clearError: true,
       );
+      unawaited(ref.read(fcmServiceProvider).syncToken());
       return true;
     } on Failure catch (e) {
       state = state.copyWith(
@@ -195,15 +226,65 @@ class AuthNotifier extends Notifier<AuthState> {
   Future<void> logout() async {
     state = state.copyWith(status: AuthStatus.loading);
     try {
+      await ref.read(fcmServiceProvider).onLogout();
     } catch (_) {}
     final repo = ref.read(authRepositoryProvider);
     await repo.logout();
     try {
       final draftStorage = ref.read(draftStorageProvider);
       await draftStorage.clearOnboardingDraft();
-      ref.read(onboardingStateProvider.notifier).reset();
+      _resetWorkerScopedState();
+      try {
+        ref.read(workBookingRepositoryProvider).clearCache();
+      } catch (_) {}
     } catch (_) {}
     state = const AuthState(status: AuthStatus.unauthenticated);
+  }
+
+  void _resetWorkerScopedState() {
+    try {
+      ref.read(onboardingStateProvider.notifier).reset();
+    } catch (_) {}
+    try {
+      ref.read(workProfileStateProvider.notifier).reset();
+    } catch (_) {}
+    try {
+      ref.read(ratingsStateProvider.notifier).reset();
+    } catch (_) {}
+    try {
+      ref.read(workBookingStateProvider.notifier).reset();
+    } catch (_) {}
+    try {
+      ref.read(workBookingRepositoryProvider).clearCache();
+    } catch (_) {}
+    try {
+      ref.read(jobsStateProvider.notifier).reset();
+    } catch (_) {}
+    try {
+      final jobsRepo = ref.read(jobsRepositoryProvider);
+      if (jobsRepo is JobsRepositoryImpl) jobsRepo.clearCache();
+    } catch (_) {}
+    try {
+      ref.read(attendanceStateProvider.notifier).reset();
+    } catch (_) {}
+    try {
+      final attendanceRepo = ref.read(attendanceRepositoryProvider);
+      if (attendanceRepo is AttendanceRepositoryImpl) attendanceRepo.clearCache();
+    } catch (_) {}
+    try {
+      ref.read(supportStateProvider.notifier).reset();
+    } catch (_) {}
+    try {
+      final supportRepo = ref.read(supportRepositoryProvider);
+      if (supportRepo is SupportRepositoryImpl) supportRepo.clearCache();
+    } catch (_) {}
+    try {
+      ref.read(notificationsStateProvider.notifier).reset();
+    } catch (_) {}
+    try {
+      final notifsRepo = ref.read(notificationsRepositoryProvider);
+      if (notifsRepo is NotificationsRepositoryImpl) notifsRepo.clearCache();
+    } catch (_) {}
   }
 
   void setPendingMobile(String mobile) {
@@ -212,6 +293,17 @@ class AuthNotifier extends Notifier<AuthState> {
 
   void clearError() {
     state = state.copyWith(clearError: true);
+  }
+
+  /// Exits an uncompleted registration flow back to the Login screen.
+  /// Clears active authentication tokens so app reopens to Login,
+  /// but preserves the local onboarding draft on device so user data is never lost.
+  Future<void> exitRegistrationToLogin() async {
+    try {
+      final tokenStorage = ref.read(tokenStorageProvider);
+      await tokenStorage.clearTokens();
+    } catch (_) {}
+    state = const AuthState(status: AuthStatus.unauthenticated);
   }
 }
 

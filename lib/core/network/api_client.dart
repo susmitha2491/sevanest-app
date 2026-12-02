@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -13,7 +14,7 @@ class ApiClient {
   final TokenStorage tokenStorage;
   final http.Client _httpClient;
 
-  bool _isRefreshing = false;
+  Future<bool>? _refreshFuture;
 
   Uri _buildUri(String path, [Map<String, dynamic>? queryParams]) {
     final base = Uri.parse(AppConfig.apiBaseUrl);
@@ -159,8 +160,12 @@ class ApiClient {
       final req = http.Request(httpMethod.toUpperCase(), uri);
       req.headers['Content-Type'] = contentType;
       req.bodyBytes = fileBytes;
-      final streamedResponse = await _httpClient.send(req);
-      final response = await http.Response.fromStream(streamedResponse);
+      final streamedResponse = await _httpClient
+          .send(req)
+          .timeout(AppConfig.uploadTimeout);
+      final response = await http.Response.fromStream(
+        streamedResponse,
+      ).timeout(AppConfig.uploadTimeout);
       debugPrint(
         '[ONBOARDING] Response status: ${response.statusCode} for signed upload',
       );
@@ -171,8 +176,17 @@ class ApiClient {
         message: 'Upload failed with status ${response.statusCode}',
         statusCode: response.statusCode,
       );
+    } on TimeoutException catch (e) {
+      debugPrint('[ONBOARDING] Timeout on signed upload: $e');
+      throw const NetworkFailure(
+        message: 'Upload timed out. Please check your connection and retry.',
+        code: 'TIMEOUT_ERROR',
+      );
     } on SocketException catch (e) {
       debugPrint('[ONBOARDING] Network error on signed upload: $e');
+      throw const NetworkFailure();
+    } on http.ClientException catch (e) {
+      debugPrint('[ONBOARDING] Client exception on signed upload: $e');
       throw const NetworkFailure();
     }
   }
@@ -209,7 +223,23 @@ class ApiClient {
   }) async {
     debugPrint('[ONBOARDING] Request: $method $path');
     try {
-      final response = await requestFn();
+      http.Response response = await requestFn();
+      // Handle transient server busy or rate-limiting responses (BUG-42)
+      int retryCount = 0;
+      while ((response.statusCode == 429 ||
+              response.statusCode == 503 ||
+              response.statusCode == 502 ||
+              response.statusCode == 504) &&
+          retryCount < 2) {
+        retryCount++;
+        final delayMs = 600 * retryCount;
+        debugPrint(
+          '[ONBOARDING] Server returned ${response.statusCode} for $method $path. Retrying in ${delayMs}ms (attempt $retryCount)...',
+        );
+        await Future.delayed(Duration(milliseconds: delayMs));
+        response = await requestFn();
+      }
+
       debugPrint(
         '[ONBOARDING] Response status: ${response.statusCode} for $method $path',
       );
@@ -235,6 +265,12 @@ class ApiClient {
         }
       }
       return _handleResponse(response);
+    } on TimeoutException catch (e) {
+      debugPrint('[ONBOARDING] Request timed out on $method $path: $e');
+      throw const NetworkFailure(
+        message: 'Request timed out. Please check your connection and try again.',
+        code: 'TIMEOUT_ERROR',
+      );
     } on SocketException catch (e) {
       debugPrint('[ONBOARDING] Network error on $method $path: $e');
       throw const NetworkFailure();
@@ -244,9 +280,23 @@ class ApiClient {
     }
   }
 
-  Future<bool> _attemptTokenRefresh() async {
-    if (_isRefreshing) return false;
-    _isRefreshing = true;
+  Future<bool> _attemptTokenRefresh() {
+    final activeRefresh = _refreshFuture;
+    if (activeRefresh != null) {
+      debugPrint('[ONBOARDING] Joining in-flight token refresh');
+      return activeRefresh;
+    }
+
+    final future = _performTokenRefresh();
+    _refreshFuture = future;
+    return future.whenComplete(() {
+      if (identical(_refreshFuture, future)) {
+        _refreshFuture = null;
+      }
+    });
+  }
+
+  Future<bool> _performTokenRefresh() async {
     try {
       final refreshToken = await tokenStorage.getRefreshToken();
       if (refreshToken == null || refreshToken.isEmpty) return false;
@@ -268,9 +318,11 @@ class ApiClient {
         final newAccessToken = data['accessToken'] as String?;
         final newRefreshToken = data['refreshToken'] as String?;
         if (newAccessToken != null && newRefreshToken != null) {
+          final workerId = await tokenStorage.getWorkerId();
           await tokenStorage.saveSession(
             accessToken: newAccessToken,
             refreshToken: newRefreshToken,
+            workerId: workerId,
           );
           return true;
         }
@@ -278,8 +330,6 @@ class ApiClient {
       return false;
     } catch (_) {
       return false;
-    } finally {
-      _isRefreshing = false;
     }
   }
 

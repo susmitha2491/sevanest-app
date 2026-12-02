@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/app/route_names.dart';
 import 'package:sevanest_worker_app/app/router.dart';
 import 'package:sevanest_worker_app/core/config/app_config.dart';
-import 'package:sevanest_worker_app/core/constants/app_colors.dart';
+import 'package:sevanest_worker_app/core/theme/app_theme.dart';
 
 class SevaNestWorkerApp extends StatelessWidget {
   const SevaNestWorkerApp({super.key});
@@ -15,14 +15,7 @@ class SevaNestWorkerApp extends StatelessWidget {
         navigatorKey: AppRouter.navigatorKey,
         title: AppConfig.appName,
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: AppColors.primary,
-            primary: AppColors.primary,
-          ),
-          scaffoldBackgroundColor: AppColors.background,
-          useMaterial3: true,
-        ),
+        theme: AppTheme.light,
         initialRoute: RouteNames.initial,
         onGenerateRoute: AppRouter.onGenerateRoute,
       ),

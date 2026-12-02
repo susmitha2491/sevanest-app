@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/core/config/core_providers.dart';
+import 'package:sevanest_worker_app/core/errors/failures.dart';
 import 'package:sevanest_worker_app/core/network/api_client.dart';
 import 'package:sevanest_worker_app/features/jobs/data/models/job_opportunity_model.dart';
 import 'package:sevanest_worker_app/features/jobs/domain/repositories/jobs_repository.dart';
@@ -17,10 +18,16 @@ class JobsRepositoryImpl implements JobsRepository {
   // In-memory local cache / state for active session
   final List<JobOpportunityModel> _cachedOpportunities = [];
 
+  void clearCache() {
+    _cachedOpportunities.clear();
+  }
+
   @override
   Future<List<JobOpportunityModel>> getOpportunities() async {
+    final Map<String, JobOpportunityModel> merged = {};
+
+    // 1. Fetch newly offered job opportunities
     try {
-      // 1. Primary: verified Worker Opportunities endpoint
       final res = await apiClient.get(
         '/api/v1/workers/me/opportunities',
         requiresAuth: true,
@@ -28,39 +35,46 @@ class JobsRepositoryImpl implements JobsRepository {
       if (res is Map<String, dynamic>) {
         final rawList = res['data'] ?? res['items'] ?? res['opportunities'];
         if (rawList is List) {
-          final list = rawList
-              .map(
-                (item) =>
-                    JobOpportunityModel.fromJson(item as Map<String, dynamic>),
-              )
-              .toList();
-          _cachedOpportunities
-            ..clear()
-            ..addAll(list);
-          return list;
+          for (final item in rawList) {
+            if (item is Map<String, dynamic>) {
+              final opp = JobOpportunityModel.fromJson(item);
+              if (opp.id.isNotEmpty) {
+                merged[opp.id] = opp;
+              }
+            }
+          }
         }
       }
-    } catch (_) {
-      // 2. Secondary fallback: check worker matched bookings
-      try {
-        final res = await apiClient.get(
-          '/api/v1/workers/me/bookings',
-          queryParams: {'status': 'MATCHED'},
-          requiresAuth: true,
-        );
-        if (res is Map<String, dynamic> && res['data'] is List) {
-          final list = (res['data'] as List)
-              .map(
-                (item) =>
-                    JobOpportunityModel.fromJson(item as Map<String, dynamic>),
-              )
-              .toList();
-          _cachedOpportunities
-            ..clear()
-            ..addAll(list);
-          return list;
+    } catch (_) {}
+
+    // 2. Fetch worker bookings (scheduled trials, confirmed work, history)
+    try {
+      final res = await apiClient.get(
+        '/api/v1/workers/me/bookings',
+        requiresAuth: true,
+      );
+      if (res is Map<String, dynamic>) {
+        final rawList = res['data'] ?? res['items'] ?? res['bookings'];
+        if (rawList is List) {
+          for (final item in rawList) {
+            if (item is Map<String, dynamic>) {
+              final opp = JobOpportunityModel.fromJson(item);
+              if (opp.id.isNotEmpty) {
+                // If it already exists from opportunities, retain the more updated status
+                merged[opp.id] = opp;
+              }
+            }
+          }
         }
-      } catch (_) {}
+      }
+    } catch (_) {}
+
+    final list = merged.values.toList();
+    if (list.isNotEmpty) {
+      _cachedOpportunities
+        ..clear()
+        ..addAll(list);
+      return list;
     }
     return List.unmodifiable(_cachedOpportunities);
   }
@@ -88,67 +102,56 @@ class JobsRepositoryImpl implements JobsRepository {
 
   @override
   Future<JobOpportunityModel> acceptJob(String jobId) async {
-    final today = DateTime.now().toIso8601String().substring(0, 10);
-    try {
-      await apiClient.post(
-        '/api/v1/workers/me/bookings/$jobId/confirm-worker',
-        body: {'startDate': today},
-        requiresAuth: true,
-      );
-    } catch (_) {
-      try {
-        await apiClient.post(
-          '/api/v1/workers/me/bookings/$jobId/accept',
-          body: {
-            'startDate': today,
-            'acceptedAt': DateTime.now().toIso8601String(),
-          },
-          requiresAuth: true,
-        );
-      } catch (_) {}
+    final cachedIdx = _cachedOpportunities.indexWhere((j) => j.id == jobId);
+    final cached = cachedIdx != -1 ? _cachedOpportunities[cachedIdx] : null;
+
+    // Worker offer acceptance. `confirm-worker` is a customer/post-trial
+    // action and must never be used here. The request body is required by the
+    // contract but no acceptance field is defined, so send an empty object.
+    final apiResult = await apiClient.post(
+      '/api/v1/workers/me/bookings/$jobId/accept',
+      body: const <String, dynamic>{},
+      requiresAuth: true,
+    );
+
+    if (apiResult is Map<String, dynamic>) {
+      final data = apiResult['data'] ?? apiResult['booking'] ?? apiResult;
+      if (data is Map<String, dynamic> && data['id'] != null) {
+        final parsed = JobOpportunityModel.fromJson(data);
+        if (cachedIdx != -1) {
+          _cachedOpportunities[cachedIdx] = parsed;
+        } else {
+          _cachedOpportunities.add(parsed);
+        }
+        return parsed;
+      }
     }
 
-    final index = _cachedOpportunities.indexWhere((j) => j.id == jobId);
-    if (index != -1) {
-      final updated = _cachedOpportunities[index].copyWith(
-        status: 'INTERVIEW_SET',
-        interviewDate: 'Tomorrow, 10:00 AM',
-        interviewLocation: 'Customer Residence (Confirmed upon arrival)',
-      );
-      _cachedOpportunities[index] = updated;
-      return updated;
+    if (cached != null) {
+      // The backend confirmed the acceptance with no model body. Return the
+      // last server snapshot unchanged; the caller refreshes before rendering.
+      // Never invent workerRespondedAt or advance the status locally.
+      return cached;
     }
 
-    return JobOpportunityModel(
-      id: jobId,
-      bookingNumber: 'BK-CONFIRMED',
-      serviceTitle: 'Accepted Service',
-      serviceCategory: 'Home Service',
-      customerName: 'Customer',
-      areaName: 'Hyderabad',
-      city: 'Hyderabad',
-      monthlyRate: 9500,
-      engagementType: 'Daily Service',
-      timings: '08:00 AM - 01:00 PM',
-      status: 'INTERVIEW_SET',
+    throw const ServerFailure(
+      message:
+          'The booking was accepted, but the updated booking details were not '
+          'returned. Please refresh your opportunities.',
     );
   }
 
   @override
   Future<void> declineJob(String jobId, {String? reason}) async {
-    try {
-      await apiClient.post(
-        '/api/v1/workers/me/bookings/$jobId/decline',
-        body: {
-          'reason': reason?.trim().isNotEmpty == true
-              ? reason!.trim()
-              : 'Declined by worker',
-          'declinedAt': DateTime.now().toIso8601String(),
-        },
-        requiresAuth: true,
-      );
-    } catch (_) {}
-
+    await apiClient.post(
+      '/api/v1/workers/me/bookings/$jobId/decline',
+      body: {
+        'reason': reason?.trim().isNotEmpty == true
+            ? reason!.trim()
+            : 'Declined by worker',
+      },
+      requiresAuth: true,
+    );
     _cachedOpportunities.removeWhere((j) => j.id == jobId);
   }
 }

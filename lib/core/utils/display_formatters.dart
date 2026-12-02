@@ -33,6 +33,16 @@ abstract final class DisplayFormatters {
         return 'Part Time';
       case 'LIVE_IN':
         return 'Live In';
+      case 'HOURLY':
+        return 'Hourly';
+      case 'DAILY':
+        return 'Daily';
+      case 'MONTHLY':
+        return 'Monthly';
+      case 'SHIFT':
+        return 'Shift';
+      case 'ONE_TIME':
+        return 'One-time';
       case 'HALF_DAY':
         return 'Half Day';
       case 'ON_LEAVE':
@@ -100,6 +110,116 @@ abstract final class DisplayFormatters {
     final eightDigits = (hash % 90000000 + 10000000).toString();
     final cleanPrefix = prefix.length == 4 ? prefix.toUpperCase() : 'SEVA';
     return '$cleanPrefix$eightDigits';
+  }
+
+  static final RegExp uuidRegex = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  /// Returns true if [value] is a valid RFC-4122 style UUID string.
+  static bool isValidUuid(String? value) {
+    if (value == null) return false;
+    return uuidRegex.hasMatch(value.trim());
+  }
+
+  /// Returns true if [value] is a valid UUID or human booking reference (e.g. BK-01A1CE19).
+  static bool isValidBookingReferenceFormat(String? value) {
+    if (value == null) return false;
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return false;
+    if (isValidUuid(trimmed)) return true;
+    return RegExp(
+      r'^#?BK-[A-Z0-9]{4,16}$',
+      caseSensitive: false,
+    ).hasMatch(trimmed);
+  }
+
+  /// Matches [rawInput] (UUID or BK-... reference) against [bookings] and returns the booking UUID.
+  static String? resolveBookingUuid<T>(
+    String? rawInput,
+    Iterable<T> bookings,
+    String Function(T) getId,
+    String Function(T) getRef,
+  ) {
+    if (rawInput == null) return null;
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty) return null;
+
+    final normalizedNoHash = trimmed.replaceFirst('#', '').toLowerCase();
+    final shortCode = normalizedNoHash.startsWith('bk-')
+        ? normalizedNoHash.substring(3)
+        : normalizedNoHash;
+
+    for (final booking in bookings) {
+      final id = getId(booking).trim();
+      final ref = getRef(booking).trim();
+      final formatted = formatBookingReference(id, backendRef: ref)
+          .replaceFirst('#', '')
+          .toLowerCase();
+      final cleanRef = ref.replaceFirst('#', '').toLowerCase();
+
+      final matches =
+          id.toLowerCase() == normalizedNoHash ||
+          (cleanRef.isNotEmpty && cleanRef == normalizedNoHash) ||
+          formatted == normalizedNoHash ||
+          (shortCode.length >= 6 &&
+              RegExp(r'^[0-9a-fA-F]+$').hasMatch(shortCode) &&
+              id.toLowerCase().startsWith(shortCode));
+
+      if (matches && id.isNotEmpty) {
+        return id;
+      }
+    }
+    return null;
+  }
+
+  /// Canonical human-readable booking status shared across Main Dashboard and My Work.
+  static String formatBookingStatus(
+    String? rawStatus, {
+    bool hasWorkerResponded = false,
+  }) {
+    final normalized = (rawStatus ?? '').trim().toUpperCase();
+    switch (normalized) {
+      case 'NEW':
+      case 'NEW_REQUEST':
+      case 'PENDING_REVIEW':
+        return 'Awaiting Your Response';
+      case 'MATCHED':
+        return hasWorkerResponded
+            ? 'Awaiting Confirmation'
+            : 'Awaiting Your Response';
+      case 'INTERVIEW_SET':
+      case 'INTERVIEW_TRIAL_SCHEDULED':
+      case 'TRIAL_SCHEDULED':
+      case 'INTERVIEW_SCHEDULED':
+        return 'Interview / Trial Scheduled';
+      case 'INTERVIEW_TRIAL_COMPLETED':
+        return 'Interview / Trial Completed';
+      case 'PENDING_PAYMENT':
+        return 'Pending Payment';
+      case 'UPCOMING':
+      case 'CONFIRMED':
+        return 'Confirmed';
+      case 'ACTIVE':
+      case 'IN_PROGRESS':
+      case 'WORKING':
+        return 'In Progress';
+      case 'COMPLETED':
+      case 'FINISHED':
+        return '✓ Completed';
+      case 'CANCELLED':
+        return 'Cancelled';
+      case 'DECLINED':
+        return 'Declined';
+      case 'REPLACEMENT_REQUESTED':
+        return 'Replacement Requested';
+      case 'REPLACED':
+        return 'Replaced';
+      default:
+        return formatLabel(rawStatus).isNotEmpty
+            ? formatLabel(rawStatus)
+            : 'Pending';
+    }
   }
 
   /// Formats a technical booking UUID or ID into a clean, standardized, human-readable display reference
@@ -190,6 +310,46 @@ abstract final class DisplayFormatters {
   static String formatRating(num? score) {
     if (score == null || score <= 0) return '0.0 ★';
     return '${score.toDouble().toStringAsFixed(1)} ★';
+  }
+
+  /// Formats language ISO codes (e.g. 'en', 'hi', 'te') or names into full readable names.
+  static String formatLanguage(String? codeOrName) {
+    if (codeOrName == null || codeOrName.trim().isEmpty) return '';
+    final cleaned = codeOrName.trim();
+    const map = {
+      'en': 'English',
+      'hi': 'Hindi',
+      'te': 'Telugu',
+      'ta': 'Tamil',
+      'kn': 'Kannada',
+      'mr': 'Marathi',
+      'bn': 'Bengali',
+      'gu': 'Gujarati',
+      'ml': 'Malayalam',
+      'or': 'Odia',
+      'od': 'Odia',
+      'pa': 'Punjabi',
+      'as': 'Assamese',
+      'ur': 'Urdu',
+      'bho': 'Bhojpuri',
+      'mai': 'Maithili',
+      'mwr': 'Marwari',
+      'kok': 'Konkani',
+      'ne': 'Nepali',
+      'sd': 'Sindhi',
+      'hne': 'Chhattisgarhi',
+    };
+    return map[cleaned.toLowerCase()] ?? cleaned;
+  }
+
+  /// Formats language ISO codes with initial capitalization (e.g. 'en' -> 'En', 'hi' -> 'Hi', 'te' -> 'Te').
+  static String formatLanguageCode(String? code) {
+    if (code == null || code.trim().isEmpty) return '';
+    final cleaned = code.trim();
+    if (cleaned.length <= 3) {
+      return cleaned[0].toUpperCase() + cleaned.substring(1).toLowerCase();
+    }
+    return cleaned;
   }
 }
 

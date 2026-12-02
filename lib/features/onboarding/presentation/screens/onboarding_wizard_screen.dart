@@ -20,7 +20,7 @@ class OnboardingWizardScreen extends ConsumerWidget {
     if (authState.status == AuthStatus.unauthenticated) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (context.mounted) {
-          Navigator.of(context).pushReplacementNamed(RouteNames.login);
+          Navigator.of(context).pushReplacementNamed(RouteNames.register);
         }
       });
       return const Scaffold(
@@ -33,10 +33,17 @@ class OnboardingWizardScreen extends ConsumerWidget {
     final currentStep = obState.currentStep;
 
     return PopScope(
-      canPop: currentStep <= 1,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && currentStep > 1) {
-          ref.read(onboardingStateProvider.notifier).goToStep(currentStep - 1);
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (!didPop) {
+          if (currentStep > 1) {
+            ref.read(onboardingStateProvider.notifier).goToStep(currentStep - 1);
+          } else {
+            await ref.read(authStateProvider.notifier).exitRegistrationToLogin();
+            if (context.mounted) {
+              Navigator.of(context).pushNamedAndRemoveUntil(RouteNames.login, (r) => false);
+            }
+          }
         }
       },
       child: Scaffold(
@@ -46,21 +53,24 @@ class OnboardingWizardScreen extends ConsumerWidget {
           elevation: 0,
           surfaceTintColor: Colors.transparent,
           automaticallyImplyLeading: false,
-          leading: currentStep > 1
-              ? IconButton(
-                  icon: const Icon(
-                    Icons.arrow_back_ios_new_rounded,
-                    color: AppColors.textNavy,
-                    size: 20,
-                  ),
-                  tooltip: 'Back to previous step',
-                  onPressed: () {
-                    ref
-                        .read(onboardingStateProvider.notifier)
-                        .goToStep(currentStep - 1);
-                  },
-                )
-              : null,
+          leading: IconButton(
+            icon: const Icon(
+              Icons.arrow_back_ios_new_rounded,
+              color: AppColors.textNavy,
+              size: 20,
+            ),
+            tooltip: currentStep > 1 ? 'Back to previous step' : 'Back to login',
+            onPressed: () async {
+              if (currentStep > 1) {
+                ref.read(onboardingStateProvider.notifier).goToStep(currentStep - 1);
+              } else {
+                await ref.read(authStateProvider.notifier).exitRegistrationToLogin();
+                if (context.mounted) {
+                  Navigator.of(context).pushNamedAndRemoveUntil(RouteNames.login, (r) => false);
+                }
+              }
+            },
+          ),
           title: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -70,40 +80,44 @@ class OnboardingWizardScreen extends ConsumerWidget {
                 height: 26,
               ),
               const SizedBox(width: 8),
-              RichText(
-                text: const TextSpan(
-                  children: [
-                    TextSpan(
-                      text: 'Seva',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.textNavy,
+              Flexible(
+                child: RichText(
+                  overflow: TextOverflow.ellipsis,
+                  text: const TextSpan(
+                    children: [
+                      TextSpan(
+                        text: 'Seva',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.textNavy,
+                        ),
                       ),
-                    ),
-                    TextSpan(
-                      text: 'Nest',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.normal,
-                        color: AppColors.primary,
+                      TextSpan(
+                        text: 'Nest',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.normal,
+                          color: AppColors.primary,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ],
           ),
           actions: [
-            IconButton(
-              tooltip: 'Logout',
-              icon: const Icon(
-                Icons.logout_rounded,
-                color: AppColors.textMuted,
-                size: 20,
+            if (authState.status == AuthStatus.authenticated)
+              IconButton(
+                tooltip: 'Logout',
+                icon: const Icon(
+                  Icons.logout_rounded,
+                  color: AppColors.textMuted,
+                  size: 20,
+                ),
+                onPressed: () => _confirmLogout(context, ref),
               ),
-              onPressed: () => _confirmLogout(context, ref),
-            ),
           ],
         ),
         body: SafeArea(

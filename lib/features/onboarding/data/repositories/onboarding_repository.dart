@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:sevanest_worker_app/core/errors/failures.dart';
 import 'package:sevanest_worker_app/core/network/api_client.dart';
 import 'package:sevanest_worker_app/core/storage/local_draft_storage.dart';
+import 'package:sevanest_worker_app/core/utils/document_upload_diagnostics.dart';
 import 'package:sevanest_worker_app/features/onboarding/data/models/worker_profile_model.dart';
 import 'package:sevanest_worker_app/features/verification/data/models/verification_status_model.dart';
 
@@ -27,6 +28,7 @@ abstract interface class OnboardingRepository {
     required int sizeBytes,
   });
   Future<void> confirmPhotoUpload(String photoId);
+  Future<String?> getPhotoUrl();
   Future<DocumentUploadInstructionModel> requestDocumentUpload({
     required String checkType,
     required String contentType,
@@ -307,20 +309,95 @@ class OnboardingRepositoryImpl implements OnboardingRepository {
   }
 
   @override
+  Future<String?> getPhotoUrl() async {
+    try {
+      final res = await apiClient.get(
+        '/api/v1/workers/me/photo',
+        requiresAuth: true,
+      );
+      if (res is Map<String, dynamic>) {
+        final url = res['largeUrl'] ?? res['url'];
+        if (url != null && url.toString().isNotEmpty) {
+          return url.toString();
+        }
+      }
+      return null;
+    } on NotFoundFailure {
+      // 404 PHOTO_NOT_FOUND when worker has no uploaded photo yet
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
   Future<DocumentUploadInstructionModel> requestDocumentUpload({
     required String checkType,
     required String contentType,
     required int sizeBytes,
   }) async {
+    final sw = Stopwatch()..start();
+    DocumentUploadDiagnostics.instance.logStage(
+      UploadDiagnosticStage.UPLOAD_URL_REQUEST_STARTED,
+      checkType: checkType,
+      extra: {'contentType': contentType, 'sizeBytes': sizeBytes},
+    );
     try {
       final res = await apiClient.post(
         '/api/v1/workers/me/verification/checks/$checkType/documents',
         body: {'contentType': contentType, 'sizeBytes': sizeBytes},
         requiresAuth: true,
       );
-      return DocumentUploadInstructionModel.fromJson(
+      sw.stop();
+      final model = DocumentUploadInstructionModel.fromJson(
         res as Map<String, dynamic>,
       );
+      DocumentUploadDiagnostics.instance.logStage(
+        UploadDiagnosticStage.UPLOAD_URL_REQUEST_SUCCESS,
+        checkType: checkType,
+        duration: sw.elapsed,
+        extra: {'documentId': model.documentId, 'method': model.httpMethod},
+      );
+      return model;
+    } on ValidationFailure catch (e) {
+      if (e.code == 'PROFILE_NOT_SUBMITTED' ||
+          e.message.toLowerCase().contains('submit your profile') ||
+          e.message.toLowerCase().contains('starting verification')) {
+        debugPrint(
+          '[ONBOARDING] Profile not submitted prior to doc upload. Submitting profile now...',
+        );
+        try {
+          await submitProfileForVerification();
+        } catch (subErr) {
+          debugPrint('[ONBOARDING] Notice on auto-submission: $subErr');
+        }
+        final res = await apiClient.post(
+          '/api/v1/workers/me/verification/checks/$checkType/documents',
+          body: {'contentType': contentType, 'sizeBytes': sizeBytes},
+          requiresAuth: true,
+        );
+        sw.stop();
+        final model = DocumentUploadInstructionModel.fromJson(
+          res as Map<String, dynamic>,
+        );
+        DocumentUploadDiagnostics.instance.logStage(
+          UploadDiagnosticStage.UPLOAD_URL_REQUEST_SUCCESS,
+          checkType: checkType,
+          duration: sw.elapsed,
+          extra: {'documentId': model.documentId, 'method': model.httpMethod},
+        );
+        return model;
+      }
+      sw.stop();
+      DocumentUploadDiagnostics.instance.logStage(
+        UploadDiagnosticStage.UPLOAD_URL_REQUEST_FAILED,
+        checkType: checkType,
+        httpStatus: e.statusCode,
+        errorCode: e.code,
+        message: e.message,
+        duration: sw.elapsed,
+      );
+      rethrow;
     } on NotFoundFailure catch (e) {
       if (e.code == 'WORKER_PROFILE_NOT_FOUND' ||
           e.message.toLowerCase().contains('profile') ||
@@ -331,10 +408,36 @@ class OnboardingRepositoryImpl implements OnboardingRepository {
           body: {'contentType': contentType, 'sizeBytes': sizeBytes},
           requiresAuth: true,
         );
-        return DocumentUploadInstructionModel.fromJson(
+        sw.stop();
+        final model = DocumentUploadInstructionModel.fromJson(
           res as Map<String, dynamic>,
         );
+        DocumentUploadDiagnostics.instance.logStage(
+          UploadDiagnosticStage.UPLOAD_URL_REQUEST_SUCCESS,
+          checkType: checkType,
+          duration: sw.elapsed,
+          extra: {'documentId': model.documentId, 'method': model.httpMethod},
+        );
+        return model;
       }
+      sw.stop();
+      DocumentUploadDiagnostics.instance.logStage(
+        UploadDiagnosticStage.UPLOAD_URL_REQUEST_FAILED,
+        checkType: checkType,
+        httpStatus: e.statusCode,
+        errorCode: e.code,
+        message: e.message,
+        duration: sw.elapsed,
+      );
+      rethrow;
+    } catch (e) {
+      sw.stop();
+      DocumentUploadDiagnostics.instance.logStage(
+        UploadDiagnosticStage.UPLOAD_URL_REQUEST_FAILED,
+        checkType: checkType,
+        message: e.toString(),
+        duration: sw.elapsed,
+      );
       rethrow;
     }
   }
@@ -346,20 +449,62 @@ class OnboardingRepositoryImpl implements OnboardingRepository {
     required List<int> fileBytes,
     required String contentType,
   }) async {
-    await apiClient.uploadFileToSignedUrl(
-      signedUrl: uploadUrl,
-      httpMethod: httpMethod,
-      fileBytes: fileBytes,
-      contentType: contentType,
+    final sw = Stopwatch()..start();
+    DocumentUploadDiagnostics.instance.logStage(
+      UploadDiagnosticStage.STORAGE_UPLOAD_STARTED,
+      extra: {'method': httpMethod, 'bytes': fileBytes.length, 'contentType': contentType},
     );
+    try {
+      await apiClient.uploadFileToSignedUrl(
+        signedUrl: uploadUrl,
+        httpMethod: httpMethod,
+        fileBytes: fileBytes,
+        contentType: contentType,
+      );
+      sw.stop();
+      DocumentUploadDiagnostics.instance.logStage(
+        UploadDiagnosticStage.STORAGE_UPLOAD_SUCCESS,
+        duration: sw.elapsed,
+        extra: {'bytesUploaded': fileBytes.length},
+      );
+    } catch (e) {
+      sw.stop();
+      DocumentUploadDiagnostics.instance.logStage(
+        UploadDiagnosticStage.STORAGE_UPLOAD_FAILED,
+        message: e.toString(),
+        duration: sw.elapsed,
+      );
+      rethrow;
+    }
   }
 
   @override
   Future<void> confirmDocumentUpload(String documentId) async {
-    await apiClient.post(
-      '/api/v1/workers/me/verification/documents/$documentId/confirm',
-      requiresAuth: true,
+    final sw = Stopwatch()..start();
+    DocumentUploadDiagnostics.instance.logStage(
+      UploadDiagnosticStage.UPLOAD_CONFIRMATION_STARTED,
+      extra: {'documentId': documentId},
     );
+    try {
+      await apiClient.post(
+        '/api/v1/workers/me/verification/documents/$documentId/confirm',
+        requiresAuth: true,
+      );
+      sw.stop();
+      DocumentUploadDiagnostics.instance.logStage(
+        UploadDiagnosticStage.UPLOAD_CONFIRMATION_SUCCESS,
+        duration: sw.elapsed,
+        extra: {'documentId': documentId},
+      );
+    } catch (e) {
+      sw.stop();
+      DocumentUploadDiagnostics.instance.logStage(
+        UploadDiagnosticStage.UPLOAD_CONFIRMATION_FAILED,
+        message: e.toString(),
+        duration: sw.elapsed,
+      );
+      rethrow;
+    }
   }
 
   @override
@@ -376,7 +521,7 @@ class OnboardingRepositoryImpl implements OnboardingRepository {
     };
     await apiClient.post(
       '/api/v1/workers/me/verification/checks/$checkType/submit',
-      body: body.isNotEmpty ? body : null,
+      body: body,
       requiresAuth: true,
     );
   }
@@ -572,7 +717,9 @@ class OnboardingRepositoryImpl implements OnboardingRepository {
       body: data,
       requiresAuth: true,
     );
-    await draftStorage.clearOnboardingDraft();
+    // Note: Do NOT clear local draft here because KYC document paths
+    // in draftData are required for subsequent document upload stages.
+    // Draft is cleared only when the full onboarding flow is completed.
   }
 
   @override
@@ -617,6 +764,26 @@ class OnboardingRepositoryImpl implements OnboardingRepository {
       }
       rethrow;
     }
+  }
+
+  Future<Map<String, dynamic>?> fetchAvailability() async {
+    try {
+      final res = await apiClient.get(
+        '/api/v1/workers/me/availability',
+        requiresAuth: true,
+      );
+      if (res is Map<String, dynamic>) {
+        final data = res['data'] is Map<String, dynamic>
+            ? res['data'] as Map<String, dynamic>
+            : res;
+        return data;
+      }
+    } on NotFoundFailure {
+      return null;
+    } catch (_) {
+      return null;
+    }
+    return null;
   }
 
   @override

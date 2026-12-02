@@ -1,3 +1,5 @@
+import 'package:sevanest_worker_app/core/utils/charge_basis.dart';
+
 class WorkerProfileModel {
   const WorkerProfileModel({
     required this.name,
@@ -8,6 +10,7 @@ class WorkerProfileModel {
     this.onboardingStatus,
     this.experienceMonths,
     this.expectedSalary,
+    this.salaryPeriod,
     this.languages = const [],
     this.address,
     this.emergencyContact,
@@ -18,6 +21,7 @@ class WorkerProfileModel {
     this.applicationReference,
     this.status,
     this.createdAt,
+    this.hasProfilePhoto = false,
   });
 
   final String? id;
@@ -28,6 +32,7 @@ class WorkerProfileModel {
   final String? onboardingStatus; // 'DRAFT', 'SUBMITTED'
   final int? experienceMonths;
   final dynamic expectedSalary;
+  final String? salaryPeriod;
   final List<String> languages;
   final WorkerAddressModel? address;
   final EmergencyContactModel? emergencyContact;
@@ -38,6 +43,9 @@ class WorkerProfileModel {
   final String? applicationReference;
   final String? status;
   final String? createdAt;
+  final bool hasProfilePhoto;
+
+  ChargeBasis? get chargeBasis => ChargeBasis.tryParse(salaryPeriod);
 
   factory WorkerProfileModel.fromJson(Map<String, dynamic> rawJson) {
     final json = (rawJson['data'] is Map<String, dynamic>)
@@ -53,6 +61,7 @@ class WorkerProfileModel {
       onboardingStatus: json['onboardingStatus'] as String?,
       experienceMonths: json['experienceMonths'] as int?,
       expectedSalary: json['expectedSalary'],
+      salaryPeriod: ChargeBasis.fromJson(json)?.apiValue,
       languages:
           (json['languages'] as List<dynamic>?)
               ?.map((e) => e.toString())
@@ -95,6 +104,7 @@ class WorkerProfileModel {
       applicationReference: json['applicationReference'] as String?,
       status: json['status'] as String?,
       createdAt: (json['createdAt'] ?? json['created_at']) as String?,
+      hasProfilePhoto: (json['hasProfilePhoto'] as bool?) ?? false,
     );
   }
 
@@ -107,6 +117,7 @@ class WorkerProfileModel {
     if (onboardingStatus != null) 'onboardingStatus': onboardingStatus,
     if (experienceMonths != null) 'experienceMonths': experienceMonths,
     if (expectedSalary != null) 'expectedSalary': expectedSalary,
+    if (salaryPeriod != null) 'salaryPeriod': salaryPeriod,
     'languages': languages,
     if (address != null) 'address': address!.toJson(),
     if (emergencyContact != null)
@@ -133,6 +144,7 @@ class WorkerProfileModel {
     String? onboardingStatus,
     int? experienceMonths,
     dynamic expectedSalary,
+    String? salaryPeriod,
     List<String>? languages,
     WorkerAddressModel? address,
     EmergencyContactModel? emergencyContact,
@@ -153,6 +165,7 @@ class WorkerProfileModel {
       onboardingStatus: onboardingStatus ?? this.onboardingStatus,
       experienceMonths: experienceMonths ?? this.experienceMonths,
       expectedSalary: expectedSalary ?? this.expectedSalary,
+      salaryPeriod: salaryPeriod ?? this.salaryPeriod,
       languages: languages ?? this.languages,
       address: address ?? this.address,
       emergencyContact: emergencyContact ?? this.emergencyContact,

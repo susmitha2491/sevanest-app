@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
-import 'package:sevanest_worker_app/features/onboarding/data/models/worker_profile_model.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
-import 'package:sevanest_worker_app/features/verification/data/models/verification_status_model.dart';
+import 'package:sevanest_worker_app/features/verification/domain/entities/kyc_document_category.dart';
 import 'package:sevanest_worker_app/features/verification/presentation/screens/resubmit_document_screen.dart';
 
 class DocumentsVerificationScreen extends ConsumerStatefulWidget {
@@ -16,150 +15,65 @@ class DocumentsVerificationScreen extends ConsumerStatefulWidget {
 
 class _DocumentsVerificationScreenState
     extends ConsumerState<DocumentsVerificationScreen> {
-  List<Map<String, dynamic>> _buildDocumentsList(
-    VerificationStatusModel? status,
-    WorkerProfileModel? profile,
-  ) {
-    final serverChecks = status?.checks ?? [];
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(onboardingStateProvider.notifier).loadInitialProgress(silent: true);
+    });
+  }
 
-    CheckViewModel? findCheck(List<String> types) {
-      for (final t in types) {
-        final match = serverChecks
-            .where((c) => c.checkType.toUpperCase() == t.toUpperCase())
-            .firstOrNull;
-        if (match != null) return match;
-      }
-      return null;
+  Future<void> _openDocumentUpload(
+    BuildContext context, {
+    required KycCategoryConfig config,
+    String? reviewerRemarks,
+    bool isInitialUpload = false,
+  }) async {
+    final updated = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ResubmitDocumentScreen(
+          checkType: config.checkType,
+          checkTitle: config.title,
+          reviewerRemarks: reviewerRemarks,
+          isInitialUpload: isInitialUpload,
+        ),
+      ),
+    );
+    if (updated == true && mounted) {
+      await ref.read(onboardingStateProvider.notifier).loadInitialProgress(silent: true);
     }
-
-    final configs = [
-      {
-        'type': 'IDENTITY',
-        'title': 'Aadhaar Identity Card',
-        'alias': ['IDENTITY', 'AADHAAR', 'GOVERNMENT_ID'],
-        'defaultIdentifier': 'Govt. Photo Identity Document',
-      },
-      {
-        'type': 'ADDRESS',
-        'title': 'Residential Address Proof',
-        'alias': ['ADDRESS', 'RESIDENTIAL_ADDRESS'],
-        'defaultIdentifier': profile?.address?.city != null
-            ? 'City: ${profile!.address!.city}'
-            : 'Utility Bill / Residence Proof',
-      },
-      {
-        'type': 'POLICE_VERIFICATION',
-        'title': 'Police Clearance / Criminal Declaration',
-        'alias': ['POLICE_VERIFICATION', 'POLICE', 'CRIMINAL_DECLARATION'],
-        'defaultIdentifier': 'Background Verification Record',
-      },
-      {
-        'type': 'PREVIOUS_EMPLOYMENT',
-        'title': 'Prior Reference / Experience Letter',
-        'alias': ['PREVIOUS_EMPLOYMENT', 'EMPLOYMENT', 'REFERENCE'],
-        'defaultIdentifier': profile?.experienceMonths != null
-            ? '${(profile!.experienceMonths! / 12).round()} Yrs Experience'
-            : 'Work Experience Record',
-      },
-      {
-        'type': 'SKILL_CERTIFICATE',
-        'title': 'Skill Certificate / License',
-        'alias': ['SKILL_CERTIFICATE', 'SKILL', 'LICENSE'],
-        'defaultIdentifier': 'Professional Qualification',
-      },
-      {
-        'type': 'EMERGENCY_CONTACT',
-        'title': 'Emergency Contact Verification',
-        'alias': ['EMERGENCY_CONTACT'],
-        'defaultIdentifier': 'Primary Emergency Reference',
-      },
-    ];
-
-    return configs.map((cfg) {
-      final chk = findCheck(cfg['alias'] as List<String>);
-      final rawStatus = chk?.status.toUpperCase() ?? 'NOT_SUBMITTED';
-      final isDone = rawStatus == 'APPROVED' || rawStatus == 'VERIFIED';
-      final isRejected =
-          rawStatus == 'REJECTED' ||
-          rawStatus == 'ACTION_REQUIRED' ||
-          rawStatus == 'FAILED';
-      final isSubmitted = rawStatus == 'SUBMITTED';
-      final isPending = rawStatus == 'IN_REVIEW' || rawStatus == 'PENDING';
-      final isRecheck = rawStatus == 'RECHECK_DUE';
-
-      final String statusLabel;
-      final Color color;
-      final Color bgColor;
-      if (isDone) {
-        statusLabel = 'Verified';
-        color = const Color(0xFF0F766E);
-        bgColor = const Color(0xFFCCFBF1);
-      } else if (isRejected) {
-        statusLabel = 'Action Needed';
-        color = const Color(0xFF93000A);
-        bgColor = const Color(0xFFFFDAD6);
-      } else if (isPending) {
-        statusLabel = 'Under Review';
-        color = const Color(0xFFB45309);
-        bgColor = const Color(0xFFFEF3C7);
-      } else if (isSubmitted) {
-        statusLabel = 'Submitted';
-        color = const Color(0xFF1D4ED8);
-        bgColor = const Color(0xFFDBEAFE);
-      } else if (isRecheck) {
-        statusLabel = 'Recheck Due';
-        color = const Color(0xFFB45309);
-        bgColor = const Color(0xFFFEF3C7);
-      } else {
-        statusLabel = 'Not Submitted';
-        color = const Color(0xFF64748B);
-        bgColor = const Color(0xFFF1F5F9);
-      }
-
-      final remarks = chk?.remarks?.toString().trim();
-      final dateText = (remarks != null && remarks.isNotEmpty)
-          ? 'Reviewer Remark: $remarks'
-          : (isDone
-                ? 'Verified by SevaNest operations'
-                : (isPending
-                      ? 'Under Review by operations'
-                      : (isSubmitted
-                            ? 'Submitted — Pending review'
-                            : 'Not yet uploaded')));
-
-      return {
-        'type': cfg['type'] as String,
-        'title': cfg['title'] as String,
-        'identifier': cfg['defaultIdentifier'] as String,
-        'status': rawStatus,
-        'statusLabel': statusLabel,
-        'color': color,
-        'bgColor': bgColor,
-        'date': dateText,
-        'remarks': remarks,
-      };
-    }).toList();
   }
 
   @override
   Widget build(BuildContext context) {
     final obState = ref.watch(onboardingStateProvider);
-    final status = obState.verificationStatus;
+    final statusModel = obState.verificationStatus;
     final profile = obState.profile;
-    final documents = _buildDocumentsList(status, profile);
+    final draft = obState.draftData;
 
-    final verifiedCount = documents
-        .where((d) => d['status'] == 'APPROVED' || d['status'] == 'VERIFIED')
-        .length;
-    final totalCount = documents.length;
+    final categories = KycCategoryConfig.all;
+    final items = categories.map((cat) {
+      final subtitle = cat.resolvedSubtitle(profile: profile, draft: draft);
+      final status = cat.evaluateStatus(
+        statusModel: statusModel,
+        profile: profile,
+        draft: draft,
+      );
+      return (config: cat, subtitle: subtitle, status: status);
+    }).toList();
+
+    final totalCount = items.length;
+    final verifiedCount = items.where((i) => i.status.isVerified).length;
+    final actionRequiredCount =
+        items.where((i) => i.status.isActionRequired).length;
+    final pendingCount =
+        items.where((i) => i.status.isPending || i.status.isSubmitted).length;
     final progressPct = totalCount > 0 ? (verifiedCount / totalCount) : 0.0;
-    final needsActionDoc = documents.firstWhere(
-      (d) =>
-          d['status'] == 'ACTION_REQUIRED' ||
-          d['status'] == 'REJECTED' ||
-          d['status'] == 'FAILED',
-      orElse: () => {},
-    );
+
+    final actionItem = items
+        .where((i) => i.status.isActionRequired)
+        .firstOrNull;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -178,22 +92,26 @@ class _DocumentsVerificationScreenState
               height: 26,
             ),
             const SizedBox(width: 8),
-            const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Documents & Verification',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.textNavy,
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Documents & Verification',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textNavy,
+                    ),
                   ),
-                ),
-                Text(
-                  'KYC Compliance & Security ID Status',
-                  style: TextStyle(fontSize: 11, color: AppColors.textMuted),
-                ),
-              ],
+                  Text(
+                    'KYC Compliance & Security ID Status',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -227,32 +145,62 @@ class _DocumentsVerificationScreenState
                         Container(
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFFFDAD6),
+                            color: actionRequiredCount > 0
+                                ? const Color(0xFFFFDAD6)
+                                : (verifiedCount == totalCount
+                                    ? const Color(0xFFCCFBF1)
+                                    : (pendingCount > 0
+                                        ? const Color(0xFFDBEAFE)
+                                        : const Color(0xFFF1F5F9))),
                             shape: BoxShape.circle,
                           ),
-                          child: const Icon(
-                            Icons.assignment_late_outlined,
-                            color: Color(0xFF93000A),
+                          child: Icon(
+                            actionRequiredCount > 0
+                                ? Icons.assignment_late_outlined
+                                : (verifiedCount == totalCount
+                                    ? Icons.verified_rounded
+                                    : (pendingCount > 0
+                                        ? Icons.hourglass_top_rounded
+                                        : Icons.description_outlined)),
+                            color: actionRequiredCount > 0
+                                ? const Color(0xFF93000A)
+                                : (verifiedCount == totalCount
+                                    ? const Color(0xFF0F766E)
+                                    : (pendingCount > 0
+                                        ? const Color(0xFF1D4ED8)
+                                        : AppColors.textNavy)),
                             size: 24,
                           ),
                         ),
                         const SizedBox(width: 12),
-                        const Expanded(
+                        Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Action Required (1 Document)',
-                                style: TextStyle(
+                                actionRequiredCount > 0
+                                    ? 'Action Required ($actionRequiredCount Document${actionRequiredCount > 1 ? 's' : ''})'
+                                    : (verifiedCount == totalCount
+                                        ? 'All Documents Verified'
+                                        : (pendingCount > 0
+                                            ? 'Verification In Progress'
+                                            : 'Documents Pending Submission')),
+                                style: const TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.bold,
                                   color: AppColors.textNavy,
                                 ),
                               ),
-                              SizedBox(height: 4),
+                              const SizedBox(height: 4),
                               Text(
-                                'Resolve verification corrections to maintain active dispatch status.',
-                                style: TextStyle(
+                                actionRequiredCount > 0
+                                    ? 'Resolve verification corrections to maintain active dispatch status.'
+                                    : (verifiedCount == totalCount
+                                        ? 'Your KYC compliance and security checks are complete.'
+                                        : (pendingCount > 0
+                                            ? 'Our verification team is reviewing your submissions.'
+                                            : 'Upload your documents to complete worker KYC verification.')),
+                                style: const TextStyle(
                                   fontSize: 12,
                                   color: AppColors.textSecondary,
                                 ),
@@ -275,14 +223,18 @@ class _DocumentsVerificationScreenState
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                '$verifiedCount of $totalCount Documents Verified',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.textNavy,
+                              Expanded(
+                                child: Text(
+                                  '$verifiedCount of $totalCount Documents Verified',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.textNavy,
+                                  ),
                                 ),
                               ),
+                              const SizedBox(width: 8),
                               Text(
                                 '${(progressPct * 100).round()}%',
                                 style: const TextStyle(
@@ -314,11 +266,12 @@ class _DocumentsVerificationScreenState
 
               const SizedBox(height: 16),
 
-              // Urgent Correction Notice Card (if needsActionDoc is present)
-              if (needsActionDoc.isNotEmpty)
+              // Urgent Correction Notice Card (if actionItem is present)
+              if (actionItem != null)
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(16),
+                  margin: const EdgeInsets.only(bottom: 16),
                   decoration: BoxDecoration(
                     color: const Color(0xFFFFDAD6),
                     borderRadius: BorderRadius.circular(12),
@@ -347,8 +300,8 @@ class _DocumentsVerificationScreenState
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        needsActionDoc['remarks'] ??
-                            'Document image needs to be re-uploaded.',
+                        actionItem.status.remarks ??
+                            'Document needs correction. Please review reviewer remarks.',
                         style: const TextStyle(
                           fontSize: 12,
                           color: Color(0xFF93000A),
@@ -368,31 +321,18 @@ class _DocumentsVerificationScreenState
                           ),
                           icon: const Icon(Icons.camera_alt_outlined, size: 16),
                           label: Text(
-                            'Re-upload ${needsActionDoc['title'] ?? 'Document'} Now',
+                            'Re-upload ${actionItem.config.title} Now',
                           ),
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => ResubmitDocumentScreen(
-                                  checkType:
-                                      (needsActionDoc['type'] as String?) ??
-                                      'IDENTITY',
-                                  checkTitle:
-                                      (needsActionDoc['title'] as String?) ??
-                                      'Document',
-                                  reviewerRemarks:
-                                      needsActionDoc['remarks'] as String?,
-                                ),
-                              ),
-                            );
-                          },
+                          onPressed: () => _openDocumentUpload(
+                            context,
+                            config: actionItem.config,
+                            reviewerRemarks: actionItem.status.remarks,
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
-
-              const SizedBox(height: 20),
 
               const Text(
                 'Submitted Documents Checklist',
@@ -407,15 +347,12 @@ class _DocumentsVerificationScreenState
               ListView.separated(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
-                itemCount: documents.length,
+                itemCount: items.length,
                 separatorBuilder: (context, index) =>
                     const SizedBox(height: 10),
                 itemBuilder: (context, index) {
-                  final doc = documents[index];
-                  final isActionNeeded =
-                      doc['status'] == 'ACTION_REQUIRED' ||
-                      doc['status'] == 'REJECTED' ||
-                      doc['status'] == 'FAILED';
+                  final item = items[index];
+                  final isActionNeeded = item.status.isActionRequired;
 
                   return Container(
                     padding: const EdgeInsets.all(14),
@@ -434,14 +371,16 @@ class _DocumentsVerificationScreenState
                         Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: doc['bgColor'] as Color,
+                            color: item.status.backgroundColor,
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Icon(
                             isActionNeeded
                                 ? Icons.error_outline_rounded
-                                : Icons.verified_outlined,
-                            color: doc['color'] as Color,
+                                : (item.status.isVerified || item.status.isSubmitted
+                                    ? Icons.verified_rounded
+                                    : Icons.verified_outlined),
+                            color: item.status.textColor,
                             size: 20,
                           ),
                         ),
@@ -456,7 +395,7 @@ class _DocumentsVerificationScreenState
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      doc['title'] as String,
+                                      item.config.title,
                                       style: const TextStyle(
                                         fontSize: 14,
                                         fontWeight: FontWeight.bold,
@@ -464,21 +403,25 @@ class _DocumentsVerificationScreenState
                                       ),
                                     ),
                                   ),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: doc['bgColor'] as Color,
-                                      borderRadius: BorderRadius.circular(9999),
-                                    ),
-                                    child: Text(
-                                      doc['statusLabel'] as String,
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                        color: doc['color'] as Color,
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: item.status.backgroundColor,
+                                        borderRadius: BorderRadius.circular(9999),
+                                      ),
+                                      child: Text(
+                                        item.status.statusLabel,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: item.status.textColor,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -486,7 +429,7 @@ class _DocumentsVerificationScreenState
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                doc['identifier'] as String,
+                                item.subtitle,
                                 style: const TextStyle(
                                   fontSize: 12,
                                   color: AppColors.textSecondary,
@@ -495,12 +438,14 @@ class _DocumentsVerificationScreenState
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                doc['date'] as String,
+                                item.status.descriptionText,
                                 style: TextStyle(
                                   fontSize: 11,
                                   color: isActionNeeded
                                       ? const Color(0xFF93000A)
-                                      : AppColors.textMuted,
+                                      : (item.status.isSubmitted
+                                          ? const Color(0xFF1D4ED8)
+                                          : AppColors.textMuted),
                                 ),
                               ),
                               if (isActionNeeded) ...[
@@ -517,18 +462,38 @@ class _DocumentsVerificationScreenState
                                     size: 14,
                                   ),
                                   label: const Text('Re-upload Document'),
-                                  onPressed: () {
-                                    Navigator.of(context).push(
-                                      MaterialPageRoute(
-                                        builder: (_) => ResubmitDocumentScreen(
-                                          checkType: doc['type'] as String,
-                                          checkTitle: doc['title'] as String,
-                                          reviewerRemarks:
-                                              doc['remarks'] as String?,
-                                        ),
-                                      ),
-                                    );
-                                  },
+                                  onPressed: () => _openDocumentUpload(
+                                    context,
+                                    config: item.config,
+                                    reviewerRemarks: item.status.remarks,
+                                  ),
+                                ),
+                              ] else if (item.config.isFileBased &&
+                                  !item.status.isVerified &&
+                                  !item.status.isSubmitted) ...[
+                                const SizedBox(height: 8),
+                                OutlinedButton.icon(
+                                  key: Key('uploadDoc_${item.config.checkType}'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: AppColors.primaryDark,
+                                    side: const BorderSide(
+                                      color: AppColors.primary,
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.upload_file_outlined,
+                                    size: 15,
+                                  ),
+                                  label: Text(
+                                    item.config.isMandatory
+                                        ? 'Upload Document'
+                                        : 'Upload Optional Document',
+                                  ),
+                                  onPressed: () => _openDocumentUpload(
+                                    context,
+                                    config: item.config,
+                                    isInitialUpload: true,
+                                  ),
                                 ),
                               ],
                             ],

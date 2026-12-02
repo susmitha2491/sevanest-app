@@ -220,3 +220,123 @@ class DocumentUploadInstructionModel {
     );
   }
 }
+
+/// Strongly-typed independent document upload item state.
+/// Ensures each document type (IDENTITY, ADDRESS, POLICE_VERIFICATION, SKILL_CERTIFICATE, LICENSE, PREVIOUS_EMPLOYMENT)
+/// maintains isolated state, backend documentId, local file path, upload status and timestamps
+/// without being overwritten or cleared by other document actions.
+class KycDocumentItemModel {
+  const KycDocumentItemModel({
+    required this.checkType,
+    this.documentType,
+    this.documentId,
+    this.localFilePath,
+    this.localBackPath,
+    this.fileName,
+    this.fileSizeBytes,
+    this.contentType,
+    this.status = 'PENDING_UPLOAD',
+    this.isUploaded = false,
+    this.isDeferred = false,
+    this.documentNumber,
+    this.expiresOn,
+    this.errorMessage,
+    this.updatedAt,
+  });
+
+  final String checkType;
+  final String? documentType;
+  final String? documentId;
+  final String? localFilePath;
+  final String? localBackPath;
+  final String? fileName;
+  final int? fileSizeBytes;
+  final String? contentType;
+  final String status;
+  final bool isUploaded;
+  final bool isDeferred;
+  final String? documentNumber;
+  final String? expiresOn;
+  final String? errorMessage;
+  final String? updatedAt;
+
+  bool get hasFile =>
+      (localFilePath != null && localFilePath!.isNotEmpty) ||
+      (isUploaded && documentId != null && documentId!.isNotEmpty);
+
+  KycDocumentItemModel copyWith({
+    String? checkType,
+    String? documentType,
+    String? documentId,
+    String? localFilePath,
+    String? localBackPath,
+    String? fileName,
+    int? fileSizeBytes,
+    String? contentType,
+    String? status,
+    bool? isUploaded,
+    bool? isDeferred,
+    String? documentNumber,
+    String? expiresOn,
+    String? errorMessage,
+    String? updatedAt,
+  }) {
+    return KycDocumentItemModel(
+      checkType: checkType ?? this.checkType,
+      documentType: documentType ?? this.documentType,
+      documentId: documentId ?? this.documentId,
+      localFilePath: localFilePath ?? this.localFilePath,
+      localBackPath: localBackPath ?? this.localBackPath,
+      fileName: fileName ?? this.fileName,
+      fileSizeBytes: fileSizeBytes ?? this.fileSizeBytes,
+      contentType: contentType ?? this.contentType,
+      status: status ?? this.status,
+      isUploaded: isUploaded ?? this.isUploaded,
+      isDeferred: isDeferred ?? this.isDeferred,
+      documentNumber: documentNumber ?? this.documentNumber,
+      expiresOn: expiresOn ?? this.expiresOn,
+      errorMessage: errorMessage ?? this.errorMessage,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'checkType': checkType,
+      if (documentType != null) 'documentType': documentType,
+      if (documentId != null) 'documentId': documentId,
+      if (localFilePath != null) 'localFilePath': localFilePath,
+      if (localBackPath != null) 'localBackPath': localBackPath,
+      if (fileName != null) 'fileName': fileName,
+      if (fileSizeBytes != null) 'fileSizeBytes': fileSizeBytes,
+      if (contentType != null) 'contentType': contentType,
+      'status': status,
+      'isUploaded': isUploaded,
+      'isDeferred': isDeferred,
+      if (documentNumber != null) 'documentNumber': documentNumber,
+      if (expiresOn != null) 'expiresOn': expiresOn,
+      if (errorMessage != null) 'errorMessage': errorMessage,
+      if (updatedAt != null) 'updatedAt': updatedAt,
+    };
+  }
+
+  factory KycDocumentItemModel.fromJson(Map<String, dynamic> json) {
+    return KycDocumentItemModel(
+      checkType: (json['checkType'] ?? '') as String,
+      documentType: json['documentType'] as String?,
+      documentId: json['documentId'] as String?,
+      localFilePath: json['localFilePath'] as String?,
+      localBackPath: json['localBackPath'] as String?,
+      fileName: json['fileName'] as String?,
+      fileSizeBytes: json['fileSizeBytes'] as int?,
+      contentType: json['contentType'] as String?,
+      status: (json['status'] ?? 'PENDING_UPLOAD') as String,
+      isUploaded: json['isUploaded'] as bool? ?? false,
+      isDeferred: json['isDeferred'] as bool? ?? false,
+      documentNumber: json['documentNumber'] as String?,
+      expiresOn: json['expiresOn'] as String?,
+      errorMessage: json['errorMessage'] as String?,
+      updatedAt: json['updatedAt'] as String?,
+    );
+  }
+}

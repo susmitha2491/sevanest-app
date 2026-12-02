@@ -49,4 +49,5 @@ app.*.map.json
 *service-account*.json
 *.keystore
 *.jks
+**/key.properties
 

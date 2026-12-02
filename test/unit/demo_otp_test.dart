@@ -190,6 +190,7 @@ class FakeOnboardingRepository implements OnboardingRepository {
   );
   @override
   Future<void> confirmPhotoUpload(String photoId) async {}
+  @override
   Future<String?> getPhotoUrl() async => null;
   @override
   Future<DocumentUploadInstructionModel> requestDocumentUpload({

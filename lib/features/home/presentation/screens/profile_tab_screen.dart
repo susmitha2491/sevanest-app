@@ -1,22 +1,189 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/app/route_names.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
+import 'package:sevanest_worker_app/core/utils/charge_basis.dart';
 import 'package:sevanest_worker_app/core/utils/display_formatters.dart';
+import 'package:sevanest_worker_app/core/utils/phone_number_utils.dart';
+import 'package:sevanest_worker_app/features/active_work/presentation/state/work_booking_state.dart';
 import 'package:sevanest_worker_app/features/auth/presentation/state/auth_state.dart';
+import 'package:sevanest_worker_app/features/notifications/presentation/state/notifications_state.dart';
+import 'package:sevanest_worker_app/features/onboarding/data/models/worker_profile_model.dart';
+import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/features/profile/presentation/screens/about_screen.dart';
 import 'package:sevanest_worker_app/features/profile/presentation/screens/account_deletion_screen.dart';
-import 'package:sevanest_worker_app/features/profile/presentation/screens/active_sessions_screen.dart';
 import 'package:sevanest_worker_app/features/profile/presentation/screens/documents_verification_screen.dart';
+import 'package:sevanest_worker_app/features/ratings/presentation/screens/ratings_received_screen.dart';
+import 'package:sevanest_worker_app/features/ratings/presentation/state/ratings_state.dart';
+import 'package:sevanest_worker_app/features/safety/presentation/screens/safety_blocked_users_screen.dart';
+import 'package:sevanest_worker_app/features/support/data/repositories/support_repository_impl.dart';
+import 'package:sevanest_worker_app/features/work_profile/data/models/work_profile_model.dart';
 import 'package:sevanest_worker_app/features/work_profile/presentation/screens/work_profile_screen.dart';
 import 'package:sevanest_worker_app/features/work_profile/presentation/state/work_profile_state.dart';
 
-class ProfileTabScreen extends ConsumerWidget {
+class ProfileTabScreen extends ConsumerStatefulWidget {
   const ProfileTabScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ProfileTabScreen> createState() => _ProfileTabScreenState();
+}
+
+class _ProfileTabScreenState extends ConsumerState<ProfileTabScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(workProfileStateProvider.notifier).loadData();
+      ref.read(onboardingStateProvider.notifier).loadInitialProgress();
+      ref.read(ratingsStateProvider.notifier).loadRatings();
+      ref.read(workBookingStateProvider.notifier).loadBookings();
+      ref.read(notificationsStateProvider.notifier).refreshUnreadCount();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final workProfileState = ref.watch(workProfileStateProvider);
     final workProfile = workProfileState.profile;
+    final obState = ref.watch(onboardingStateProvider);
+    final obProfile = obState.profile;
+    final ratingsState = ref.watch(ratingsStateProvider);
+    final summary = ratingsState.summary;
+    final bookingState = ref.watch(workBookingStateProvider);
+    final unreadNotifs = ref.watch(
+      notificationsStateProvider.select((s) => s.unreadCount),
+    );
+
+    final displayName = workProfile.name.isNotEmpty
+        ? workProfile.name
+        : (obProfile?.name.isNotEmpty == true ? obProfile!.name : 'Worker');
+
+    final refId = obProfile?.applicationReference?.isNotEmpty == true
+        ? obProfile!.applicationReference!
+        : DisplayFormatters.formatApplicationReference(obProfile?.id);
+
+    String joinedDate = '2024';
+    final dateStr = obProfile?.createdAt ?? workProfile.createdAt;
+    if (dateStr != null && dateStr.isNotEmpty) {
+      try {
+        final dt = DateTime.parse(dateStr);
+        const months = [
+          'Jan',
+          'Feb',
+          'Mar',
+          'Apr',
+          'May',
+          'Jun',
+          'Jul',
+          'Aug',
+          'Sep',
+          'Oct',
+          'Nov',
+          'Dec',
+        ];
+        joinedDate = '${months[dt.month - 1]} ${dt.year}';
+      } catch (_) {}
+    }
+    final workerSubtitle = '$refId • Joined $joinedDate';
+
+    final appStatus = obState.verificationStatus?.applicationStatus
+        ?.toUpperCase();
+    final isVerified =
+        appStatus == 'ACTIVE' ||
+        appStatus == 'VERIFIED' ||
+        obProfile?.status == 'ACTIVE' ||
+        obProfile?.status == 'VERIFIED';
+    final isUnderReview =
+        appStatus == 'UNDER_REVIEW' ||
+        obProfile?.status == 'IN_REVIEW' ||
+        obProfile?.status == 'UNDER_REVIEW';
+    final isActionReq =
+        appStatus == 'ACTION_REQUIRED' ||
+        obProfile?.status == 'ACTION_REQUIRED';
+    final verificationLabel = isVerified
+        ? 'Verified'
+        : (isUnderReview
+              ? 'Under Review'
+              : (isActionReq ? 'Action Required' : 'Pending'));
+
+    final List<String> categoriesList = workProfile.categoryNames.isNotEmpty
+        ? workProfile.categoryNames
+        : (obProfile?.categoryIds.isNotEmpty == true
+              ? obProfile!.categoryIds
+              : []);
+
+    final completedBookings = bookingState.bookings
+        .where((b) => b.isCompleted)
+        .length;
+    final shiftsDoneStr = '$completedBookings';
+
+    final ratingStr = summary.totalReviews > 0
+        ? '${summary.overallScore.toStringAsFixed(1)} ★'
+        : 'New ★';
+
+    final onTimeStr =
+        '${summary.punctualityPct > 0 ? summary.punctualityPct : (summary.totalReviews > 0 ? 99 : 100)}%';
+
+    final ecName = obProfile?.emergencyContact?.name;
+    final ecMobile = obProfile?.emergencyContact?.mobile;
+    final String emergencyContactStr;
+    if (ecName != null &&
+        ecName.isNotEmpty &&
+        ecMobile != null &&
+        ecMobile.isNotEmpty) {
+      emergencyContactStr = '$ecName • +91 $ecMobile';
+    } else if (ecName != null && ecName.isNotEmpty) {
+      emergencyContactStr = ecName;
+    } else {
+      emergencyContactStr = 'Not specified';
+    }
+
+    final ratingsSubtitle = summary.totalReviews > 0
+        ? '${summary.overallScore.toStringAsFixed(1)} ★ (${summary.totalReviews} verified client reviews)'
+        : 'No client reviews yet';
+
+    final remotePhotoUrl = obState.photoUrl;
+    final draftPhotoPath =
+        (obState.draftData['profilePhotoPath'] as String?) ?? obState.photoPath;
+    final hasLocalPhoto =
+        draftPhotoPath != null &&
+        draftPhotoPath.isNotEmpty &&
+        File(draftPhotoPath).existsSync();
+
+    Widget avatarImage;
+    if (remotePhotoUrl != null && remotePhotoUrl.isNotEmpty) {
+      avatarImage = Image.network(
+        remotePhotoUrl,
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stackTrace) {
+          if (hasLocalPhoto) {
+            return Image.file(
+              File(draftPhotoPath),
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stackTrace) =>
+                  const Icon(Icons.person, size: 36, color: AppColors.primary),
+            );
+          }
+          return const Icon(Icons.person, size: 36, color: AppColors.primary);
+        },
+      );
+    } else if (hasLocalPhoto) {
+      avatarImage = Image.file(
+        File(draftPhotoPath),
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stackTrace) =>
+            const Icon(Icons.person, size: 36, color: AppColors.primary),
+      );
+    } else {
+      avatarImage = const Icon(
+        Icons.person,
+        size: 36,
+        color: AppColors.primary,
+      );
+    }
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -25,33 +192,38 @@ class ProfileTabScreen extends ConsumerWidget {
         elevation: 0.5,
         surfaceTintColor: Colors.transparent,
         automaticallyImplyLeading: false,
+        titleSpacing: 8,
         title: Row(
           children: [
             Image.asset(
               'assets/images/sevanest_icon.png',
-              width: 28,
-              height: 28,
+              width: 24,
+              height: 24,
             ),
-            const SizedBox(width: 8),
-            const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Worker Profile',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.textNavy,
+            const SizedBox(width: 6),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Worker Profile',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textNavy,
+                    ),
                   ),
-                ),
-                Text(
-                  'Hyderabad Zone 4 â€¢ Jubilee Hills Hub',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: AppColors.textSecondary,
+                  Text(
+                    'Hyderabad Hub',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: AppColors.textSecondary,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
@@ -72,12 +244,12 @@ class ProfileTabScreen extends ConsumerWidget {
               },
               icon: const Icon(
                 Icons.phone_in_talk_rounded,
-                size: 14,
+                size: 13,
                 color: Colors.white,
               ),
-              label: const Text(
-                'SOS Help',
-                style: TextStyle(
+              label: Text(
+                MediaQuery.sizeOf(context).width < 360 ? 'SOS' : 'SOS Help',
+                style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.bold,
                   color: Colors.white,
@@ -85,25 +257,48 @@ class ProfileTabScreen extends ConsumerWidget {
               ),
               style: TextButton.styleFrom(
                 backgroundColor: AppColors.error,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+                minimumSize: const Size(44, 34),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(9999),
                 ),
               ),
             ),
           ),
-          const SizedBox(width: 4),
           IconButton(
-            icon: const Icon(
-              Icons.notifications_none_rounded,
-              color: AppColors.textNavy,
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.all(4),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            icon: Badge(
+              isLabelVisible: unreadNotifs > 0,
+              label: Text(
+                unreadNotifs > 99 ? '99+' : '$unreadNotifs',
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+              backgroundColor: AppColors.error,
+              child: const Icon(
+                Icons.notifications_none_rounded,
+                color: AppColors.textNavy,
+                size: 22,
+              ),
             ),
             tooltip: 'Notifications',
             onPressed: () =>
                 Navigator.of(context).pushNamed(RouteNames.notifications),
           ),
           IconButton(
-            icon: const Icon(Icons.logout_rounded, color: AppColors.textMuted),
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.all(4),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            icon: const Icon(
+              Icons.logout_rounded,
+              color: AppColors.textMuted,
+              size: 20,
+            ),
             tooltip: 'Logout',
             onPressed: () => _confirmLogout(context, ref),
           ),
@@ -115,7 +310,7 @@ class ProfileTabScreen extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Hero Identity Card (Figma Prototype)
+              // Hero Identity Card
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(16),
@@ -135,21 +330,28 @@ class ProfileTabScreen extends ConsumerWidget {
                   children: [
                     Row(
                       children: [
-                        Container(
-                          width: 64,
-                          height: 64,
-                          decoration: BoxDecoration(
-                            color: AppColors.primarySurface,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: AppColors.primaryAccentPill,
-                              width: 2,
-                            ),
+                        InkWell(
+                          key: const Key('profileAvatarTapTarget'),
+                          onTap: () => _showPhotoOptionsDialog(
+                            context,
+                            remotePhotoUrl: remotePhotoUrl,
+                            draftPhotoPath: draftPhotoPath,
+                            hasLocalPhoto: hasLocalPhoto,
                           ),
-                          child: const Icon(
-                            Icons.person,
-                            size: 36,
-                            color: AppColors.primary,
+                          borderRadius: BorderRadius.circular(32),
+                          child: Container(
+                            width: 64,
+                            height: 64,
+                            clipBehavior: Clip.antiAlias,
+                            decoration: BoxDecoration(
+                              color: AppColors.primarySurface,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: AppColors.primaryAccentPill,
+                                width: 2,
+                              ),
+                            ),
+                            child: avatarImage,
                           ),
                         ),
                         const SizedBox(width: 14),
@@ -157,17 +359,19 @@ class ProfileTabScreen extends ConsumerWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  const Text(
-                                    'Lakshmi Parvathi',
-                                    style: TextStyle(
+                                  Text(
+                                    displayName,
+                                    style: const TextStyle(
                                       fontSize: 17,
                                       fontWeight: FontWeight.bold,
                                       color: AppColors.textHeadline,
                                     ),
                                   ),
-                                  const SizedBox(width: 6),
                                   InkWell(
                                     borderRadius: BorderRadius.circular(9999),
                                     onTap: () => Navigator.of(
@@ -179,20 +383,26 @@ class ProfileTabScreen extends ConsumerWidget {
                                         vertical: 2,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: AppColors.primarySurface,
+                                        color: isVerified
+                                            ? AppColors.primarySurface
+                                            : AppColors.warningLight,
                                         borderRadius: BorderRadius.circular(
                                           9999,
                                         ),
                                         border: Border.all(
-                                          color: AppColors.primaryAccentPill,
+                                          color: isVerified
+                                              ? AppColors.primaryAccentPill
+                                              : AppColors.warning.withAlpha(80),
                                         ),
                                       ),
-                                      child: const Text(
-                                        'Verified',
+                                      child: Text(
+                                        verificationLabel,
                                         style: TextStyle(
                                           fontSize: 10,
                                           fontWeight: FontWeight.bold,
-                                          color: AppColors.primary,
+                                          color: isVerified
+                                              ? AppColors.primary
+                                              : AppColors.warningStrong,
                                         ),
                                       ),
                                     ),
@@ -200,22 +410,26 @@ class ProfileTabScreen extends ConsumerWidget {
                                 ],
                               ),
                               const SizedBox(height: 2),
-                              const Text(
-                                'SN-W-8492 â€¢ Joined Nov 2023',
-                                style: TextStyle(
+                              Text(
+                                workerSubtitle,
+                                style: const TextStyle(
                                   fontSize: 11,
                                   color: AppColors.textSecondary,
                                 ),
                               ),
                               const SizedBox(height: 6),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                children: const [
-                                  _SkillPill(label: 'Cook & Kitchen Helper'),
-                                  _SkillPill(label: 'Elder Companion'),
-                                ],
-                              ),
+                              if (categoriesList.isNotEmpty)
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: categoriesList
+                                      .map((cat) => _SkillPill(label: cat))
+                                      .toList(),
+                                )
+                              else
+                                const _SkillPill(
+                                  label: 'Services Pending Setup',
+                                ),
                             ],
                           ),
                         ),
@@ -229,22 +443,113 @@ class ProfileTabScreen extends ConsumerWidget {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceAround,
                       children: [
-                        _MetricCol(title: 'Shifts Done', value: '142'),
-                        InkWell(
-                          onTap: () => Navigator.of(
-                            context,
-                          ).pushNamed(RouteNames.ratings),
-                          child: const _MetricCol(
-                            title: 'Rating',
-                            value: '4.9 â˜…',
+                        Expanded(
+                          child: _MetricCol(
+                            title: 'Shifts Done',
+                            value: shiftsDoneStr,
                           ),
                         ),
-                        const _MetricCol(title: 'On-Time', value: '99.4%'),
-                        const _MetricCol(title: 'May Payout', value: 'â‚¹28.4k'),
+                        Expanded(
+                          child: InkWell(
+                            onTap: () => Navigator.of(
+                              context,
+                            ).pushNamed(RouteNames.ratings),
+                            child: _MetricCol(title: 'Rating', value: ratingStr),
+                          ),
+                        ),
+                        Expanded(
+                          child: _MetricCol(
+                            title: 'On-Time',
+                            value: onTimeStr,
+                          ),
+                        ),
                       ],
                     ),
                   ],
                 ),
+              ),
+
+              const SizedBox(height: 16),
+
+              // Contact & Location Details Card (BUG-45)
+              Builder(
+                builder: (context) {
+                  final contact = _resolveContactDetails(
+                    authMobile: ref.watch(authStateProvider).session?.mobile,
+                    obProfile: obProfile,
+                    draft: obState.draftData,
+                    workProfile: workProfile,
+                  );
+                  return Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withAlpha(6),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Contact & Address Details',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppColors.textNavy,
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              key: const Key('changeMobileButton'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: AppColors.primary,
+                                padding: EdgeInsets.zero,
+                              ),
+                              icon: const Icon(Icons.edit_outlined, size: 14),
+                              label: const Text(
+                                'Change Mobile',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              onPressed: () => _showAdminUpdateRequestDialog(
+                                context,
+                                currentMobile: contact.mobile,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        _PreferenceRow(
+                          label: 'Mobile Number',
+                          value: contact.mobile,
+                        ),
+                        const SizedBox(height: 8),
+                        _PreferenceRow(
+                          label: 'Location',
+                          value: contact.location,
+                        ),
+                        const SizedBox(height: 8),
+                        _PreferenceRow(
+                          label: 'Address',
+                          value: contact.address,
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
 
               const SizedBox(height: 16),
@@ -270,12 +575,14 @@ class ProfileTabScreen extends ConsumerWidget {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'Work Preferences & Role',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: AppColors.textNavy,
+                        const Expanded(
+                          child: Text(
+                            'Work Preferences & Role',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.textNavy,
+                            ),
                           ),
                         ),
                         TextButton.icon(
@@ -304,29 +611,48 @@ class ProfileTabScreen extends ConsumerWidget {
                     const SizedBox(height: 10),
                     _PreferenceRow(
                       label: 'Preferred Roles',
-                      value: workProfile.categoryNames.isNotEmpty
-                          ? workProfile.categoryNames.join(', ')
-                          : 'Cook, Housekeeping',
+                      value: categoriesList.isNotEmpty
+                          ? categoriesList.join(', ')
+                          : 'Not specified',
                     ),
                     const SizedBox(height: 8),
                     _PreferenceRow(
                       label: 'Engagement & Timings',
                       value: workProfile.engagementPreference.isNotEmpty
                           ? workProfile.engagementPreference.toDisplayLabel()
-                          : 'Full-Time Shifts',
+                          : 'Not specified',
                     ),
                     const SizedBox(height: 8),
                     _PreferenceRow(
                       label: 'Service Clusters',
                       value: workProfile.areaNames.isNotEmpty
                           ? workProfile.areaNames.join(', ')
-                          : 'Jubilee Hills, Banjara Hills',
+                          : 'Not specified',
                     ),
                     const SizedBox(height: 8),
-                    _PreferenceRow(
-                      label: 'Expected Monthly Retainer',
-                      value:
-                          'â‚¹${workProfile.expectedSalary > 0 ? workProfile.expectedSalary : 12000} / month',
+                    Builder(
+                      builder: (context) {
+                        final resolvedBasis =
+                            workProfile.chargeBasis ??
+                            obProfile?.chargeBasis ??
+                            workProfileState.localSelectedBasis ??
+                            ChargeBasis.tryParse(
+                              obState.draftData['salaryPeriod'] ??
+                                  obState.draftData['salaryCadence'],
+                            );
+                        final resolvedSalary = workProfile.expectedSalary > 0
+                            ? workProfile.expectedSalary
+                            : (obProfile?.expectedSalary is num
+                                  ? (obProfile!.expectedSalary as num).toInt()
+                                  : 0);
+                        return _PreferenceRow(
+                          label: resolvedBasis?.expectedLabel ?? 'Expected Charge',
+                          value: ChargeBasis.formatAmount(
+                            amount: resolvedSalary,
+                            basis: resolvedBasis,
+                          ),
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -351,27 +677,32 @@ class ProfileTabScreen extends ConsumerWidget {
                 child: Column(
                   children: [
                     _MenuItemTile(
-                      icon: Icons.assignment_turned_in_rounded,
-                      title: 'Documents & KYC Verification',
-                      subtitle: 'Aadhaar, Police Verification, Address Proof',
-                      trailing: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFFDAD6),
-                          borderRadius: BorderRadius.circular(9999),
-                        ),
-                        child: const Text(
-                          '1 Action Req.',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF93000A),
-                          ),
-                        ),
-                      ),
+                      icon: Icons.question_answer_rounded,
+                      title: 'Interview Requests & Trials',
+                      subtitle:
+                          'Client interviews, meeting links, and chat coordination',
+                      onTap: () {
+                        Navigator.of(context).pushNamed(RouteNames.interviews);
+                      },
+                    ),
+                    const Divider(height: 1, indent: 56),
+                    _MenuItemTile(
+                      icon: Icons.verified_user_rounded,
+                      title: 'Trust & Verification Center',
+                      subtitle:
+                          '6-point credential vetting and background checks',
+                      onTap: () {
+                        Navigator.of(
+                          context,
+                        ).pushNamed(RouteNames.verificationStatus);
+                      },
+                    ),
+                    const Divider(height: 1, indent: 56),
+                    _MenuItemTile(
+                      icon: Icons.file_copy_outlined,
+                      title: 'Documents & Certificates',
+                      subtitle:
+                          'Identity, address, and PCC verification records',
                       onTap: () {
                         Navigator.of(context).push(
                           MaterialPageRoute(
@@ -384,11 +715,11 @@ class ProfileTabScreen extends ConsumerWidget {
                     _MenuItemTile(
                       icon: Icons.star_rate_rounded,
                       title: 'Ratings & Feedback',
-                      subtitle: '4.9 â˜… (38 verified client reviews)',
+                      subtitle: ratingsSubtitle,
                       onTap: () {
                         Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (_) => const RatingsReceivedScreen(),
+                            builder: (_) => RatingsReceivedScreen(),
                           ),
                         );
                       },
@@ -397,18 +728,9 @@ class ProfileTabScreen extends ConsumerWidget {
                     _MenuItemTile(
                       icon: Icons.contact_phone_rounded,
                       title: 'Emergency Contact & Nominee',
-                      subtitle: 'Ramesh P. (Spouse) â€¢ +91 94402 18920',
+                      subtitle: emergencyContactStr,
                       onTap: () {
                         _showEmergencyContactDialog(context);
-                      },
-                    ),
-                    const Divider(height: 1, indent: 56),
-                    _MenuItemTile(
-                      icon: Icons.translate_rounded,
-                      title: 'App Language',
-                      subtitle: 'English (Telugu, Hindi available)',
-                      onTap: () {
-                        _showLanguageDialog(context);
                       },
                     ),
                     const Divider(height: 1, indent: 56),
@@ -422,19 +744,6 @@ class ProfileTabScreen extends ConsumerWidget {
                     ),
                     const Divider(height: 1, indent: 56),
                     _MenuItemTile(
-                      icon: Icons.devices_rounded,
-                      title: 'Active Devices & Logins',
-                      subtitle: 'View and revoke active logged-in devices',
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const ActiveSessionsScreen(),
-                          ),
-                        );
-                      },
-                    ),
-                    const Divider(height: 1, indent: 56),
-                    _MenuItemTile(
                       icon: Icons.shield_outlined,
                       title: 'Safety & Blocked Customers',
                       subtitle:
@@ -442,7 +751,29 @@ class ProfileTabScreen extends ConsumerWidget {
                       onTap: () {
                         Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (_) => const SafetyBlockedUsersScreen(),
+                            builder: (_) => SafetyBlockedUsersScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    const Divider(height: 1, indent: 56),
+                    _MenuItemTile(
+                      icon: Icons.badge_outlined,
+                      title: 'Personal Details & Credentials',
+                      subtitle:
+                          'Registered contact, identity details & admin update requests',
+                      onTap: () => _showPersonalDetailsDialog(context),
+                    ),
+                    const Divider(height: 1, indent: 56),
+                    _MenuItemTile(
+                      icon: Icons.info_outline_rounded,
+                      title: 'About SevaNest',
+                      subtitle:
+                          'Version 1.0.0 (Build 1) • Specifications & guidelines',
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const AboutScreen(),
                           ),
                         );
                       },
@@ -470,47 +801,31 @@ class ProfileTabScreen extends ConsumerWidget {
               // Logout Button
               SizedBox(
                 width: double.infinity,
-                height: 48,
+                height: 50,
                 child: OutlinedButton.icon(
+                  onPressed: () => _confirmLogout(context, ref),
+                  icon: const Icon(
+                    Icons.logout_rounded,
+                    color: AppColors.error,
+                  ),
+                  label: const Text(
+                    'Logout from SevaNest',
+                    style: TextStyle(
+                      color: AppColors.error,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.error,
-                    side: BorderSide(color: AppColors.error.withAlpha(100)),
+                    side: const BorderSide(color: AppColors.error),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                  icon: const Icon(Icons.logout_rounded, size: 18),
-                  label: const Text(
-                    'Sign Out of Worker Account',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  onPressed: () => _confirmLogout(context, ref),
                 ),
               ),
-              const SizedBox(height: 24),
 
-              // SevaNest Brand Footer
-              Center(
-                child: Column(
-                  children: [
-                    Image.asset(
-                      'assets/images/sevanest_logo.png',
-                      height: 68,
-                      fit: BoxFit.contain,
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Version 1.0.0 (Build 42) â€¢ SevaNest Partner Edition',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: AppColors.textMuted,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 32),
             ],
           ),
         ),
@@ -519,342 +834,432 @@ class ProfileTabScreen extends ConsumerWidget {
   }
 
   void _showEmergencyContactDialog(BuildContext context) {
-    final nameController = TextEditingController(text: 'Ramesh P.');
-    final phoneController = TextEditingController(text: '9440218920');
-    String selectedRelation = 'Spouse';
-
-    String? nameError;
-    String? phoneError;
-
     showDialog(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (dialogCtx, setDialogState) {
-            return AlertDialog(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              title: const Text(
-                'Edit Emergency Contact',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Contact Person Name *',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textNavy,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    TextField(
-                      controller: nameController,
-                      decoration: InputDecoration(
-                        hintText: 'e.g. Ramesh P.',
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(
-                            color: nameError != null
-                                ? AppColors.error
-                                : Colors.grey.shade300,
-                          ),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(
-                            color: nameError != null
-                                ? AppColors.error
-                                : Colors.grey.shade300,
-                          ),
-                        ),
-                      ),
-                      onChanged: (_) {
-                        if (nameError != null) {
-                          setDialogState(() => nameError = null);
-                        }
-                      },
-                    ),
-                    if (nameError != null) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        nameError!,
-                        style: const TextStyle(
-                          color: AppColors.error,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Relationship *',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textNavy,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedRelation,
-                      decoration: InputDecoration(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'Spouse',
-                          child: Text('Spouse'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'Parent',
-                          child: Text('Parent'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'Sibling',
-                          child: Text('Sibling'),
-                        ),
-                        DropdownMenuItem(value: 'Child', child: Text('Child')),
-                        DropdownMenuItem(
-                          value: 'Relative',
-                          child: Text('Relative'),
-                        ),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) {
-                          setDialogState(() => selectedRelation = val);
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      '10-Digit Mobile Number *',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textNavy,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    TextField(
-                      controller: phoneController,
-                      keyboardType: TextInputType.phone,
-                      maxLength: 10,
-                      decoration: InputDecoration(
-                        prefixText: '+91 ',
-                        counterText: '',
-                        hintText: '9876543210',
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(
-                            color: phoneError != null
-                                ? AppColors.error
-                                : Colors.grey.shade300,
-                          ),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(
-                            color: phoneError != null
-                                ? AppColors.error
-                                : Colors.grey.shade300,
-                          ),
-                        ),
-                      ),
-                      onChanged: (_) {
-                        if (phoneError != null) {
-                          setDialogState(() => phoneError = null);
-                        }
-                      },
-                    ),
-                    if (phoneError != null) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        phoneError!,
-                        style: const TextStyle(
-                          color: AppColors.error,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text(
-                    'Cancel',
-                    style: TextStyle(color: AppColors.textMuted),
-                  ),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                  onPressed: () {
-                    final name = nameController.text.trim();
-                    final phone = phoneController.text.trim();
-
-                    bool hasErr = false;
-                    if (name.isEmpty) {
-                      setDialogState(
-                        () => nameError = 'Enter contact person name.',
-                      );
-                      hasErr = true;
-                    } else if (name.length < 2) {
-                      setDialogState(
-                        () => nameError = 'Name must be at least 2 characters.',
-                      );
-                      hasErr = true;
-                    }
-
-                    if (phone.isEmpty) {
-                      setDialogState(() => phoneError = 'Enter mobile number.');
-                      hasErr = true;
-                    } else if (!RegExp(r'^[6-9]\d{9}$').hasMatch(phone)) {
-                      setDialogState(
-                        () => phoneError =
-                            'Enter a valid 10-digit mobile number.',
-                      );
-                      hasErr = true;
-                    }
-
-                    if (!hasErr) {
-                      Navigator.of(ctx).pop();
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Emergency contact details updated successfully.',
-                          ),
-                          backgroundColor: AppColors.primaryDark,
-                        ),
-                      );
-                    }
-                  },
-                  child: const Text('Save Details'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (ctx) => AlertDialog(
+        title: const Text('Emergency Contact'),
+        content: const Text(
+          'Emergency contact is submitted during onboarding. To update nominee or emergency contact details, please submit an update request via Support Desk.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
     );
   }
 
-  void _showLanguageDialog(BuildContext context) {
-    String selectedLanguage = 'English';
-
-    showModalBottomSheet(
+  void _showPhotoOptionsDialog(
+    BuildContext context, {
+    String? remotePhotoUrl,
+    String? draftPhotoPath,
+    bool hasLocalPhoto = false,
+  }) {
+    showModalBottomSheet<void>(
       context: context,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (sheetCtx, setSheetState) {
-            return Padding(
-              padding: const EdgeInsets.all(20.0),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Select App Language',
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 14),
+                decoration: BoxDecoration(
+                  color: AppColors.borderLight,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Profile Photo',
                     style: TextStyle(
-                      fontSize: 18,
+                      fontSize: 16,
                       fontWeight: FontWeight.bold,
                       color: AppColors.textNavy,
                     ),
                   ),
-                  const SizedBox(height: 6),
+                ),
+              ),
+              const Divider(height: 16),
+              ListTile(
+                leading: const Icon(Icons.visibility_outlined, color: AppColors.tealInk),
+                title: const Text('View Full Size Photo'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _showFullScreenPhotoDialog(
+                    context,
+                    remotePhotoUrl: remotePhotoUrl,
+                    draftPhotoPath: draftPhotoPath,
+                    hasLocalPhoto: hasLocalPhoto,
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_camera_outlined, color: AppColors.tealInk),
+                title: const Text('Update Profile Photo'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  Navigator.of(context).pushNamed(RouteNames.profilePhoto);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showFullScreenPhotoDialog(
+    BuildContext context, {
+    String? remotePhotoUrl,
+    String? draftPhotoPath,
+    bool hasLocalPhoto = false,
+  }) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Align(
+              alignment: Alignment.topRight,
+              child: IconButton(
+                icon: const Icon(Icons.close_rounded, color: Colors.white, size: 28),
+                onPressed: () => Navigator.of(ctx).pop(),
+              ),
+            ),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Container(
+                constraints: const BoxConstraints(maxHeight: 400),
+                color: Colors.black,
+                child: remotePhotoUrl != null && remotePhotoUrl.isNotEmpty
+                    ? Image.network(remotePhotoUrl, fit: BoxFit.contain)
+                    : (hasLocalPhoto && draftPhotoPath != null
+                        ? Image.file(File(draftPhotoPath), fit: BoxFit.contain)
+                        : const Icon(Icons.person_rounded, size: 100, color: Colors.white)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  ({String mobile, String location, String address}) _resolveContactDetails({
+    required String? authMobile,
+    required WorkerProfileModel? obProfile,
+    required Map<String, dynamic> draft,
+    required WorkProfileModel workProfile,
+  }) {
+    final rawMobile =
+        authMobile ??
+        obProfile?.mobile ??
+        draft['mobile']?.toString() ??
+        draft['phone']?.toString();
+    final digits = PhoneNumberUtils.normalize(rawMobile);
+    final mobileStr = digits.length == 10
+        ? '+91 $digits'
+        : (rawMobile != null && rawMobile.trim().isNotEmpty
+            ? rawMobile.trim()
+            : 'Not provided');
+
+    final draftAddress = draft['address'] is Map
+        ? Map<String, dynamic>.from(draft['address'] as Map)
+        : const <String, dynamic>{};
+
+    final line = obProfile?.address?.line.trim().isNotEmpty == true
+        ? obProfile!.address!.line.trim()
+        : (draftAddress['line'] ?? draft['addressLine'] ?? '').toString().trim();
+    final area = obProfile?.address?.area.trim().isNotEmpty == true
+        ? obProfile!.address!.area.trim()
+        : (draftAddress['area'] ?? draft['area'] ?? '').toString().trim();
+    final city = obProfile?.address?.city.trim().isNotEmpty == true
+        ? obProfile!.address!.city.trim()
+        : (draftAddress['city'] ?? draft['city'] ?? '').toString().trim();
+    final pincode = obProfile?.address?.pincode.trim().isNotEmpty == true
+        ? obProfile!.address!.pincode.trim()
+        : (draftAddress['pincode'] ?? draft['pincode'] ?? '').toString().trim();
+
+    final locationParts = [area, city].where((s) => s.isNotEmpty).toList();
+    final locationStr = locationParts.isNotEmpty
+        ? locationParts.join(', ')
+        : (workProfile.areaNames.isNotEmpty
+            ? workProfile.areaNames.join(', ')
+            : 'Not specified');
+
+    final addressParts = [
+      line,
+      area,
+      city,
+      pincode,
+    ].where((s) => s.isNotEmpty).toList();
+    final addressStr = addressParts.isNotEmpty
+        ? addressParts.join(', ')
+        : 'Not specified';
+
+    return (mobile: mobileStr, location: locationStr, address: addressStr);
+  }
+
+  void _showPersonalDetailsDialog(BuildContext context) {
+    final authSession = ref.read(authStateProvider).session;
+    final obProfile = ref.read(onboardingStateProvider).profile;
+    final draft = ref.read(onboardingStateProvider).draftData;
+    final workProfile = ref.read(workProfileStateProvider).profile;
+
+    final contact = _resolveContactDetails(
+      authMobile: authSession?.mobile,
+      obProfile: obProfile,
+      draft: draft,
+      workProfile: workProfile,
+    );
+    final name = obProfile?.name.isNotEmpty == true
+        ? obProfile!.name
+        : (workProfile.name.isNotEmpty
+            ? workProfile.name
+            : (draft['fullName']?.toString() ?? 'Registered Worker'));
+    final gender = obProfile?.gender ?? draft['gender']?.toString() ?? 'Not specified';
+    final email = draft['email']?.toString() ?? 'None on file';
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
                   const Text(
-                    'Choose your preferred display language for UI labels and notifications.',
+                    'Personal Details & Credentials',
                     style: TextStyle(
-                      fontSize: 12,
-                      color: AppColors.textSecondary,
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textNavy,
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  _LanguageOptionTile(
-                    title: 'English',
-                    subtitle: 'Default Application Language',
-                    selected: selectedLanguage == 'English',
-                    onTap: () {
-                      setSheetState(() => selectedLanguage = 'English');
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  _LanguageOptionTile(
-                    title: 'à°¤à±†à°²à±à°—à± (Telugu)',
-                    subtitle: 'Regional Language Display',
-                    selected: selectedLanguage == 'Telugu',
-                    onTap: () {
-                      setSheetState(() => selectedLanguage = 'Telugu');
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  _LanguageOptionTile(
-                    title: 'à¤¹à¤¿à¤¨à¥à¤¦à¥€ (Hindi)',
-                    subtitle: 'National Language Display',
-                    selected: selectedLanguage == 'Hindi',
-                    onTap: () {
-                      setSheetState(() => selectedLanguage = 'Hindi');
-                    },
-                  ),
-                  const SizedBox(height: 20),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                      ),
-                      onPressed: () {
-                        Navigator.of(sheetCtx).pop();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'App language set to $selectedLanguage.',
-                            ),
-                            backgroundColor: AppColors.primaryDark,
-                          ),
-                        );
-                      },
-                      child: const Text('Confirm Language'),
-                    ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                    onPressed: () => Navigator.of(ctx).pop(),
                   ),
                 ],
               ),
-            );
-          },
-        );
-      },
+              const Divider(height: 12),
+              _PersonalDetailRow(label: 'Full Name', value: name),
+              _PersonalDetailRow(label: 'Registered Mobile', value: contact.mobile),
+              _PersonalDetailRow(label: 'Email', value: email),
+              _PersonalDetailRow(label: 'Gender', value: gender),
+              _PersonalDetailRow(label: 'Location', value: contact.location),
+              _PersonalDetailRow(label: 'Address', value: contact.address),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _showAdminUpdateRequestDialog(
+                      context,
+                      currentMobile: contact.mobile,
+                    );
+                  },
+                  icon: const Icon(Icons.edit_note_rounded, size: 20),
+                  label: const Text('Request Mobile / Profile Update'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.tealInk,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showAdminUpdateRequestDialog(
+    BuildContext context, {
+    String? currentMobile,
+  }) {
+    final newMobileController = TextEditingController();
+    final noteController = TextEditingController();
+    String? validationError;
+    bool isSubmitting = false;
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Mobile / Profile Update Request'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Current mobile: ${currentMobile ?? 'Not provided'}\n'
+                  'Your registered mobile number is linked to OTP login and requires verification by the operations team to update.',
+                  style: const TextStyle(fontSize: 12.5, color: AppColors.textBody),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const Key('newMobileRequestField'),
+                  controller: newMobileController,
+                  keyboardType: TextInputType.phone,
+                  maxLength: 10,
+                  decoration: const InputDecoration(
+                    labelText: 'New 10-digit Mobile Number (optional)',
+                    prefixText: '+91 ',
+                    counterText: '',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('updateRequestReasonField'),
+                  controller: noteController,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Reason / Details to Update',
+                    hintText: 'Describe the mobile number or profile detail you need updated...',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                if (validationError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    validationError!,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.error,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSubmitting ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              key: const Key('submitMobileUpdateRequestButton'),
+              onPressed: isSubmitting
+                  ? null
+                  : () async {
+                      final newMobile = newMobileController.text.trim();
+                      final note = noteController.text.trim();
+                      if (newMobile.isEmpty && note.isEmpty) {
+                        setDialogState(() {
+                          validationError =
+                              'Enter a new mobile number or describe the update needed.';
+                        });
+                        return;
+                      }
+                      if (newMobile.isNotEmpty) {
+                        if (!PhoneNumberUtils.isValidIndianMobile(newMobile)) {
+                          setDialogState(() {
+                            validationError =
+                                'Enter a valid 10-digit Indian mobile number starting with 6-9.';
+                          });
+                          return;
+                        }
+                        if (PhoneNumberUtils.areSame(newMobile, currentMobile)) {
+                          setDialogState(() {
+                            validationError =
+                                'New mobile number must be different from your current number.';
+                          });
+                          return;
+                        }
+                      }
+                      setDialogState(() {
+                        validationError = null;
+                        isSubmitting = true;
+                      });
+                      try {
+                        final descParts = <String>[
+                          if (currentMobile != null && currentMobile.isNotEmpty)
+                            'Current Mobile: $currentMobile',
+                          if (newMobile.isNotEmpty)
+                            'Requested New Mobile: +91 $newMobile',
+                          if (note.isNotEmpty) 'Details: $note',
+                        ];
+                        final ticket = await ref
+                            .read(supportRepositoryProvider)
+                            .createTicket(
+                              category: 'OTHER',
+                              subject: newMobile.isNotEmpty
+                                  ? 'Mobile Number Change Request'
+                                  : 'Worker Profile Update Request',
+                              description: descParts.join('\n'),
+                            );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context)
+                            ..hideCurrentSnackBar()
+                            ..showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Update request submitted (Ticket ${ticket.id}). Operations will review and verify.',
+                                ),
+                                backgroundColor: AppColors.tealInk,
+                              ),
+                            );
+                        }
+                      } catch (e) {
+                        setDialogState(() {
+                          isSubmitting = false;
+                          validationError = PhoneNumberUtils.sanitizeErrorMessage(
+                            e.toString(),
+                            defaultMessage:
+                                'Could not submit update request. Please try again.',
+                          );
+                        });
+                      }
+                    },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.tealInk,
+                foregroundColor: Colors.white,
+              ),
+              child: isSubmitting
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Submit Request'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -862,27 +1267,19 @@ class ProfileTabScreen extends ConsumerWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text(
-          'Log Out',
-          style: TextStyle(fontWeight: FontWeight.bold),
+        title: const Text('Logout Confirmation'),
+        content: const Text(
+          'Are you sure you want to log out from SevaNest? Your active session credentials and temporary local drafts will be cleared from this device.',
         ),
-        content: const Text('Are you sure you want to sign out?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: AppColors.textMuted),
-            ),
+            child: const Text('Cancel'),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.error,
               foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
             ),
             onPressed: () async {
               Navigator.of(ctx).pop();
@@ -890,77 +1287,12 @@ class ProfileTabScreen extends ConsumerWidget {
               if (context.mounted) {
                 Navigator.of(
                   context,
-                ).pushNamedAndRemoveUntil(RouteNames.login, (r) => false);
+                ).pushNamedAndRemoveUntil(RouteNames.login, (route) => false);
               }
             },
-            child: const Text('Sign Out'),
+            child: const Text('Logout'),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _LanguageOptionTile extends StatelessWidget {
-  const _LanguageOptionTile({
-    required this.title,
-    required this.subtitle,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String title;
-  final String subtitle;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: selected ? const Color(0xFFEFF4FF) : Colors.white,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: selected ? AppColors.primary : Colors.grey.shade300,
-            width: selected ? 1.5 : 1.0,
-          ),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              selected
-                  ? Icons.check_circle_rounded
-                  : Icons.radio_button_off_rounded,
-              color: selected ? AppColors.primary : Colors.grey,
-              size: 20,
-            ),
-            const SizedBox(width: 12),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                    color: selected ? AppColors.primary : AppColors.textNavy,
-                  ),
-                ),
-                Text(
-                  subtitle,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: AppColors.textMuted,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -1031,48 +1363,47 @@ class _MenuItemTile extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
-  final Widget? trailing;
   final VoidCallback onTap;
 
   const _MenuItemTile({
     required this.icon,
     required this.title,
     required this.subtitle,
-    this.trailing,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      leading: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: const Color(0xFFEFF4FF),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Icon(icon, color: AppColors.primary, size: 20),
-      ),
-      title: Text(
-        title,
-        style: const TextStyle(
-          fontSize: 14,
-          fontWeight: FontWeight.bold,
-          color: AppColors.textNavy,
-        ),
-      ),
-      subtitle: Text(
-        subtitle,
-        style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
-      ),
-      trailing:
-          trailing ??
-          const Icon(
-            Icons.chevron_right_rounded,
-            color: AppColors.textMuted,
-            size: 20,
+    return Material(
+      color: Colors.transparent,
+      child: ListTile(
+        leading: Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: const Color(0xFFEFF4FF),
+            borderRadius: BorderRadius.circular(8),
           ),
-      onTap: onTap,
+          child: Icon(icon, color: AppColors.primary, size: 20),
+        ),
+        title: Text(
+          title,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.bold,
+            color: AppColors.textNavy,
+          ),
+        ),
+        subtitle: Text(
+          subtitle,
+          style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+        ),
+        trailing: const Icon(
+          Icons.chevron_right_rounded,
+          color: AppColors.textMuted,
+          size: 20,
+        ),
+        onTap: onTap,
+      ),
     );
   }
 }
@@ -1103,109 +1434,40 @@ class _SkillPill extends StatelessWidget {
   }
 }
 
-class RatingsReceivedScreen extends StatelessWidget {
-  const RatingsReceivedScreen({super.key});
+class _PersonalDetailRow extends StatelessWidget {
+  const _PersonalDetailRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0.5,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_rounded, color: AppColors.textNavy),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        title: const Text(
-          'Ratings & Feedback',
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: AppColors.textNavy,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8.0),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 13,
+              color: AppColors.textSecondary,
+            ),
           ),
-        ),
-      ),
-      body: const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.star_outline_rounded, size: 64, color: AppColors.textMuted),
-              SizedBox(height: 12),
-              Text(
-                'Ratings & Feedback',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.textNavy,
-                ),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textNavy,
               ),
-              SizedBox(height: 6),
-              Text(
-                'Client ratings and feedback will appear here after you complete bookings.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: AppColors.textMuted),
-              ),
-            ],
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
 }
-
-class SafetyBlockedUsersScreen extends StatelessWidget {
-  const SafetyBlockedUsersScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0.5,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_rounded, color: AppColors.textNavy),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        title: const Text(
-          'Safety & Blocked Customers',
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: AppColors.textNavy,
-          ),
-        ),
-      ),
-      body: const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.shield_outlined, size: 64, color: AppColors.textMuted),
-              SizedBox(height: 12),
-              Text(
-                'Safety & Blocked Customers',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.textNavy,
-                ),
-              ),
-              SizedBox(height: 6),
-              Text(
-                'Manage blocked customers and safety preferences.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: AppColors.textMuted),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-

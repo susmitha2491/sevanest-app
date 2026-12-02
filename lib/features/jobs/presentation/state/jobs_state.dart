@@ -1,4 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:sevanest_worker_app/core/errors/failures.dart';
+import 'package:sevanest_worker_app/features/active_work/presentation/state/work_booking_state.dart';
 import 'package:sevanest_worker_app/features/jobs/data/models/job_opportunity_model.dart';
 import 'package:sevanest_worker_app/features/jobs/data/repositories/jobs_repository_impl.dart';
 
@@ -21,20 +23,61 @@ class JobsState {
   final String? errorMessage;
   final String? successMessage;
 
+  int get allCount =>
+      opportunities.where((j) => j.status.toUpperCase() != 'DECLINED').length;
+
+  int get newCount => opportunities.where((j) => j.isPendingMatch).length;
+
+  int get scheduledCount => opportunities.where((j) {
+    final s = j.status.toUpperCase();
+    return s == 'INTERVIEW_SET' ||
+        s == 'INTERVIEW_TRIAL_SCHEDULED' ||
+        s == 'TRIAL_SCHEDULED' ||
+        s == 'INTERVIEW_SCHEDULED' ||
+        (s == 'MATCHED' && j.hasWorkerResponded);
+  }).length;
+
+  int get historyCount => opportunities.where((j) {
+    final s = j.status.toUpperCase();
+    return s == 'CONFIRMED' ||
+        s == 'ACTIVE' ||
+        s == 'COMPLETED' ||
+        s == 'FINISHED' ||
+        s == 'CANCELLED' ||
+        s == 'DECLINED' ||
+        s == 'REPLACED' ||
+        s == 'INTERVIEW_TRIAL_COMPLETED';
+  }).length;
+
   List<JobOpportunityModel> get filteredOpportunities {
     switch (activeFilter) {
       case 'NEW':
-        return opportunities
-            .where((j) => j.status == 'NEW' || j.status == 'PENDING_REVIEW')
-            .toList();
+        return opportunities.where((j) => j.isPendingMatch).toList();
       case 'SCHEDULED':
-        return opportunities.where((j) => j.status == 'INTERVIEW_SET').toList();
+        return opportunities.where((j) {
+          final s = j.status.toUpperCase();
+          return s == 'INTERVIEW_SET' ||
+              s == 'INTERVIEW_TRIAL_SCHEDULED' ||
+              s == 'TRIAL_SCHEDULED' ||
+              s == 'INTERVIEW_SCHEDULED' ||
+              (s == 'MATCHED' && j.hasWorkerResponded);
+        }).toList();
       case 'HISTORY':
-        return opportunities
-            .where((j) => j.status == 'CONFIRMED' || j.status == 'DECLINED')
-            .toList();
+        return opportunities.where((j) {
+          final s = j.status.toUpperCase();
+          return s == 'CONFIRMED' ||
+              s == 'ACTIVE' ||
+              s == 'COMPLETED' ||
+              s == 'FINISHED' ||
+              s == 'CANCELLED' ||
+              s == 'DECLINED' ||
+              s == 'REPLACED' ||
+              s == 'INTERVIEW_TRIAL_COMPLETED';
+        }).toList();
       default:
-        return opportunities.where((j) => j.status != 'DECLINED').toList();
+        return opportunities
+            .where((j) => j.status.toUpperCase() != 'DECLINED')
+            .toList();
     }
   }
 
@@ -73,8 +116,10 @@ class JobsNotifier extends Notifier<JobsState> {
     final repository = ref.read(jobsRepositoryProvider);
     try {
       final list = await repository.getOpportunities();
+      if (!ref.mounted) return;
       state = state.copyWith(isLoading: false, opportunities: list);
     } catch (e) {
+      if (!ref.mounted) return;
       state = state.copyWith(
         isLoading: false,
         errorMessage: 'Failed to load booking requests: $e',
@@ -91,25 +136,35 @@ class JobsNotifier extends Notifier<JobsState> {
   }
 
   Future<JobOpportunityModel?> acceptJob(String jobId) async {
+    if (state.isProcessingAction) return null;
     state = state.copyWith(isProcessingAction: true, clearErrors: true);
     final repository = ref.read(jobsRepositoryProvider);
     try {
-      final updated = await repository.acceptJob(jobId);
-      final updatedList = state.opportunities.map((j) {
-        return j.id == jobId ? updated : j;
-      }).toList();
+      final accepted = await repository.acceptJob(jobId);
+      final refreshedList = await repository.getOpportunities();
+      if (!ref.mounted) return null;
+      JobOpportunityModel latest = accepted;
+      for (final job in refreshedList) {
+        if (job.id == accepted.id) {
+          latest = job;
+          break;
+        }
+      }
       state = state.copyWith(
         isProcessingAction: false,
-        opportunities: updatedList,
-        selectedJob: updated,
-        successMessage: 'Opportunity accepted! Interview scheduled.',
+        opportunities: refreshedList,
+        selectedJob: latest,
+        successMessage:
+            'Job accepted. Waiting for the customer to schedule an interview.',
       );
-      return updated;
+      try {
+        await ref.read(workBookingStateProvider.notifier).loadBookings();
+      } catch (_) {}
+      return latest;
     } catch (e) {
-      state = state.copyWith(
-        isProcessingAction: false,
-        errorMessage: 'Failed to accept booking: $e',
-      );
+      if (!ref.mounted) return null;
+      final message = e is Failure ? e.message : 'Failed to accept booking: $e';
+      state = state.copyWith(isProcessingAction: false, errorMessage: message);
       return null;
     }
   }
@@ -119,26 +174,33 @@ class JobsNotifier extends Notifier<JobsState> {
     final repository = ref.read(jobsRepositoryProvider);
     try {
       await repository.declineJob(jobId, reason: reason);
-      final updatedList = state.opportunities.map((j) {
-        return j.id == jobId ? j.copyWith(status: 'DECLINED') : j;
-      }).toList();
+      final refreshedList = await repository.getOpportunities();
+      if (!ref.mounted) return false;
       state = state.copyWith(
         isProcessingAction: false,
-        opportunities: updatedList,
+        opportunities: refreshedList,
         successMessage: 'Job opportunity declined.',
       );
+      try {
+        await ref.read(workBookingStateProvider.notifier).loadBookings();
+      } catch (_) {}
       return true;
     } catch (e) {
-      state = state.copyWith(
-        isProcessingAction: false,
-        errorMessage: 'Failed to decline booking: $e',
-      );
+      if (!ref.mounted) return false;
+      final message = e is Failure
+          ? e.message
+          : 'Failed to decline booking: $e';
+      state = state.copyWith(isProcessingAction: false, errorMessage: message);
       return false;
     }
   }
 
   void clearMessages() {
     state = state.copyWith(clearErrors: true);
+  }
+
+  void reset() {
+    state = const JobsState();
   }
 }
 

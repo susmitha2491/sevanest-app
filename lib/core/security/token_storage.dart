@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 abstract interface class TokenStorage {
@@ -23,13 +25,28 @@ class SecureTokenStorage implements TokenStorage {
   static const String _keyWorkerId = 'sevanest_worker_id';
 
   @override
-  Future<String?> getAccessToken() => _storage.read(key: _keyAccessToken);
+  Future<String?> getAccessToken() => _safeRead(_keyAccessToken);
 
   @override
-  Future<String?> getRefreshToken() => _storage.read(key: _keyRefreshToken);
+  Future<String?> getRefreshToken() => _safeRead(_keyRefreshToken);
 
   @override
-  Future<String?> getWorkerId() => _storage.read(key: _keyWorkerId);
+  Future<String?> getWorkerId() => _safeRead(_keyWorkerId);
+
+  Future<String?> _safeRead(String key) async {
+    try {
+      return await _storage.read(key: key);
+    } on PlatformException catch (e) {
+      debugPrint(
+        '[SECURITY] Clearing unreadable secure storage key "$key": $e',
+      );
+      await clearTokens();
+      return null;
+    } catch (e) {
+      debugPrint('[SECURITY] Unexpected secure storage read error for "$key": $e');
+      return null;
+    }
+  }
 
   @override
   Future<void> saveSession({
@@ -46,8 +63,12 @@ class SecureTokenStorage implements TokenStorage {
 
   @override
   Future<void> clearTokens() async {
-    await _storage.delete(key: _keyAccessToken);
-    await _storage.delete(key: _keyRefreshToken);
-    await _storage.delete(key: _keyWorkerId);
+    for (final key in [_keyAccessToken, _keyRefreshToken, _keyWorkerId]) {
+      try {
+        await _storage.delete(key: key);
+      } catch (e) {
+        debugPrint('[SECURITY] Notice clearing token key "$key": $e');
+      }
+    }
   }
 }

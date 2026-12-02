@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/app/route_names.dart';
+import 'package:sevanest_worker_app/core/config/support_contact_config.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
 import 'package:sevanest_worker_app/core/utils/display_formatters.dart';
 import 'package:sevanest_worker_app/features/jobs/data/models/job_opportunity_model.dart';
+import 'package:sevanest_worker_app/features/jobs/presentation/screens/booking_decision_result_screen.dart';
 import 'package:sevanest_worker_app/features/jobs/presentation/screens/interview_schedule_screen.dart';
 import 'package:sevanest_worker_app/features/jobs/presentation/screens/job_requirement_summary_screen.dart';
 import 'package:sevanest_worker_app/features/jobs/presentation/state/jobs_state.dart';
+import 'package:sevanest_worker_app/features/notifications/presentation/state/notifications_state.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
 
 class JobsOpportunityListScreen extends ConsumerStatefulWidget {
@@ -19,19 +22,100 @@ class JobsOpportunityListScreen extends ConsumerStatefulWidget {
 
 class _JobsOpportunityListScreenState
     extends ConsumerState<JobsOpportunityListScreen> {
-  bool _isOnline = true;
-
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       ref.read(jobsStateProvider.notifier).loadOpportunities();
+      ref.read(notificationsStateProvider.notifier).refreshUnreadCount();
     });
+  }
+
+  Future<void> _handleBookingAssistanceCall() async {
+    final contact = await ref
+        .read(supportContactRepositoryProvider)
+        .getSupportContact();
+    if (!mounted) return;
+
+    final phone = contact.sanitizedPhone;
+    if (phone == null || phone.isEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.phone_disabled_rounded, color: AppColors.textMuted),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Support Phone Unavailable',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: const Text(
+            'A helpline phone number is not configured right now. You can raise a support ticket from the Support tab if you need assistance.',
+            style: TextStyle(fontSize: 13, color: AppColors.textBody),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Close'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                Navigator.of(context).pushNamed(RouteNames.support);
+              },
+              child: const Text('Open Support Desk'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final uri = Uri(scheme: 'tel', path: phone);
+    final launched = await ref.read(phoneCallLauncherProvider)(uri);
+    if (!mounted) return;
+    if (!launched) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          title: const Text(
+            'Call Support',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+          ),
+          content: Text(
+            'Unable to open the phone dialer automatically. Please call our support desk at $phone.',
+            style: const TextStyle(fontSize: 13, color: AppColors.textBody),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    }
   }
 
   void _onOpenJob(JobOpportunityModel job) {
     ref.read(jobsStateProvider.notifier).selectJob(job);
-    if (job.status == 'INTERVIEW_SET') {
+    final status = job.status.toUpperCase();
+    if (status == 'INTERVIEW_SET' ||
+        status == 'INTERVIEW_TRIAL_SCHEDULED' ||
+        status == 'TRIAL_SCHEDULED' ||
+        status == 'INTERVIEW_SCHEDULED') {
       Navigator.push(
         context,
         MaterialPageRoute(builder: (_) => InterviewScheduleScreen(job: job)),
@@ -46,12 +130,206 @@ class _JobsOpportunityListScreenState
     }
   }
 
+  void _onApproveJob(JobOpportunityModel job) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text(
+          'Accept Job Booking?',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: AppColors.textHeadline,
+          ),
+        ),
+        content: Text(
+          'Accept this ${job.serviceTitle} job offer? The customer will then '
+          'schedule an interview or trial before the booking is confirmed.',
+          style: const TextStyle(
+            fontSize: 13,
+            color: AppColors.textBody,
+            height: 1.4,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text(
+              'Review Again',
+              style: TextStyle(color: AppColors.textMuted),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final updated = await ref
+                  .read(jobsStateProvider.notifier)
+                  .acceptJob(job.id);
+              if (mounted) {
+                if (updated != null) {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => BookingDecisionResultScreen(
+                        job: updated,
+                        resultType: DecisionResultType.approved,
+                      ),
+                    ),
+                  );
+                } else {
+                  final error = ref.read(jobsStateProvider).errorMessage;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        error ?? 'Failed to accept booking. Please try again.',
+                      ),
+                      backgroundColor: AppColors.error,
+                    ),
+                  );
+                }
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF16A34A),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            child: const Text('Confirm & Accept'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _onRejectJob(JobOpportunityModel job) {
+    final reasonController = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text(
+          'Decline This Booking?',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: AppColors.textHeadline,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Declining will close this ${job.serviceTitle} offer and remove '
+              'it from your queue.',
+              style: const TextStyle(
+                fontSize: 13,
+                color: AppColors.textBody,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Reason for declining (Optional):',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textHeadline,
+              ),
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              controller: reasonController,
+              maxLines: 2,
+              decoration: InputDecoration(
+                hintText: 'e.g. Schedule clash or location too far',
+                hintStyle: const TextStyle(fontSize: 12, color: Colors.grey),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: Colors.grey.shade400),
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: AppColors.textMuted),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final reason = reasonController.text.trim();
+              Navigator.pop(ctx);
+              final success = await ref
+                  .read(jobsStateProvider.notifier)
+                  .declineJob(
+                    job.id,
+                    reason: reason.isNotEmpty ? reason : null,
+                  );
+              if (mounted) {
+                if (success) {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => BookingDecisionResultScreen(
+                        job: job,
+                        resultType: DecisionResultType.declined,
+                        reason: reason.isNotEmpty ? reason : null,
+                      ),
+                    ),
+                  );
+                } else {
+                  final error = ref.read(jobsStateProvider).errorMessage;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        error ?? 'Failed to decline booking. Please try again.',
+                      ),
+                      backgroundColor: AppColors.error,
+                    ),
+                  );
+                }
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            child: const Text('Confirm Decline'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final jobsState = ref.watch(jobsStateProvider);
     final obState = ref.watch(onboardingStateProvider);
-    final workerName = obState.profile?.name ?? 'Lakshmi';
+    final rawName = obState.profile?.name;
+    final workerName = (rawName != null && rawName.trim().isNotEmpty)
+        ? rawName.trim()
+        : 'Partner';
     final items = jobsState.filteredOpportunities;
+
+    final cityArea = obState.profile?.address?.city.trim();
+    final locationLabel = (cityArea != null && cityArea.isNotEmpty)
+        ? '$cityArea • ${items.length} active requests'
+        : 'Hyderabad • ${items.length} active requests';
+
+    final unreadCount = ref.watch(
+      notificationsStateProvider.select((s) => s.unreadCount),
+    );
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -72,132 +350,106 @@ class _JobsOpportunityListScreenState
                 // 1. Top Figma Partner Header
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Row(
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(6),
-                          child: Image.asset(
-                            'assets/images/sevanest_icon.png',
-                            width: 24,
-                            height: 24,
-                            fit: BoxFit.cover,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        RichText(
-                          text: const TextSpan(
+                    Expanded(
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              TextSpan(
-                                text: 'Seva',
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                  color: AppColors.textNavy,
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Image.asset(
+                                  'assets/images/sevanest_icon.png',
+                                  width: 38,
+                                  height: 38,
+                                  fit: BoxFit.contain,
                                 ),
                               ),
-                              TextSpan(
-                                text: 'Nest',
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.normal,
-                                  color: AppColors.primary,
-                                ),
-                              ),
-                              TextSpan(
-                                text: ' Partner',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.textSecondary,
+                              const SizedBox(width: 10),
+                              Flexible(
+                                child: RichText(
+                                  overflow: TextOverflow.ellipsis,
+                                  text: const TextSpan(
+                                    children: [
+                                      TextSpan(
+                                        text: 'Seva',
+                                        style: TextStyle(
+                                          fontSize: 19,
+                                          fontWeight: FontWeight.bold,
+                                          color: AppColors.textNavy,
+                                        ),
+                                      ),
+                                      TextSpan(
+                                        text: 'Nest',
+                                        style: TextStyle(
+                                          fontSize: 19,
+                                          fontWeight: FontWeight.normal,
+                                          color: AppColors.primary,
+                                        ),
+                                      ),
+                                      TextSpan(
+                                        text: ' Partner',
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.primarySurface,
-                            borderRadius: BorderRadius.circular(9999),
-                            border: Border.all(
-                              color: AppColors.primaryAccentPill,
-                            ),
-                          ),
-                          child: const Text(
-                            'Hyderabad Hub',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: AppColors.primaryDark,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        // Duty Toggle Pill
-                        GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              _isOnline = !_isOnline;
-                            });
-                          },
-                          child: Container(
+                          Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
+                              horizontal: 8,
+                              vertical: 3,
                             ),
                             decoration: BoxDecoration(
-                              color: _isOnline
-                                  ? const Color(0xFF0D5F58)
-                                  : AppColors.borderLight,
+                              color: AppColors.primarySurface,
                               borderRadius: BorderRadius.circular(9999),
+                              border: Border.all(
+                                color: AppColors.primaryAccentPill,
+                              ),
                             ),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    color: _isOnline
-                                        ? const Color(0xFF34D399)
-                                        : AppColors.textSecondary,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  _isOnline ? 'Online' : 'Offline',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: _isOnline
-                                        ? Colors.white
-                                        : AppColors.textBody,
-                                  ),
-                                ),
-                              ],
+                            child: const Text(
+                              'Hyderabad Hub',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.primaryDark,
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton(
-                          icon: const Icon(
-                            Icons.notifications_none_rounded,
-                            color: AppColors.textHeadline,
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: Badge(
+                        isLabelVisible: unreadCount > 0,
+                        label: Text(
+                          unreadCount > 99 ? '99+' : unreadCount.toString(),
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
                           ),
-                          tooltip: 'Notifications',
-                          onPressed: () => Navigator.of(
-                            context,
-                          ).pushNamed(RouteNames.notifications),
                         ),
-                      ],
+                        backgroundColor: AppColors.teal,
+                        child: const Icon(
+                          Icons.notifications_none_rounded,
+                          color: AppColors.textHeadline,
+                        ),
+                      ),
+                      tooltip: 'Notifications',
+                      onPressed: () => Navigator.of(
+                        context,
+                      ).pushNamed(RouteNames.notifications),
                     ),
                   ],
                 ),
@@ -207,182 +459,53 @@ class _JobsOpportunityListScreenState
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Namaskaram, $workerName 👋',
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: AppColors.textHeadline,
-                            letterSpacing: -0.4,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Namaskaram, $workerName 👋',
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.textHeadline,
+                              letterSpacing: -0.4,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 2),
-                        Row(
-                          children: [
-                            const Icon(
-                              Icons.location_on,
-                              size: 13,
-                              color: AppColors.primary,
-                            ),
-                            const SizedBox(width: 3),
-                            Text(
-                              'Jubilee Hills, Hyderabad • ${items.length} active requests',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textSecondary,
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.location_on,
+                                size: 13,
+                                color: AppColors.primary,
                               ),
-                            ),
-                          ],
-                        ),
-                      ],
+                              const SizedBox(width: 3),
+                              Expanded(
+                                child: Text(
+                                  locationLabel,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 16),
 
-                // 2. Figma Earnings & Target Card (Rich Emerald Container)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF0F766E), Color(0xFF094E48)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFF0F766E).withAlpha(40),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                "THIS WEEK'S EARNINGS",
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFF99F6E4),
-                                  letterSpacing: 0.8,
-                                ),
-                              ),
-                              SizedBox(height: 4),
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.baseline,
-                                textBaseline: TextBaseline.alphabetic,
-                                children: [
-                                  Text(
-                                    '₹14,200',
-                                    style: TextStyle(
-                                      fontSize: 24,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                  SizedBox(width: 8),
-                                  Text(
-                                    '+18% vs last wk',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      color: Color(0xFF5EEAD4),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withAlpha(25),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: const Column(
-                              children: [
-                                Text(
-                                  'TARGET',
-                                  style: TextStyle(
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFFCCFBF1),
-                                  ),
-                                ),
-                                Text(
-                                  '₹18,000',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(9999),
-                        child: const LinearProgressIndicator(
-                          value: 0.788,
-                          minHeight: 6,
-                          backgroundColor: Color(0xFF042F2E),
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            Color(0xFF2DD4BF),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      const Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            '78.8% achieved',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Color(0xFFCCFBF1),
-                            ),
-                          ),
-                          Text(
-                            '₹3,800 left to weekly target',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Color(0xFF99F6E4),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 20),
-
-                // 3. Category Filter Tabs
+                // Category Filter Tabs (Real Dynamic Record Driven Counts)
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
                       _FilterPill(
-                        label:
-                            'All Requests (${jobsState.opportunities.length})',
+                        label: 'All Requests (${jobsState.allCount})',
                         isSelected: jobsState.activeFilter == 'ALL',
                         onTap: () => ref
                             .read(jobsStateProvider.notifier)
@@ -390,7 +513,7 @@ class _JobsOpportunityListScreenState
                       ),
                       const SizedBox(width: 8),
                       _FilterPill(
-                        label: 'New (2)',
+                        label: 'New (${jobsState.newCount})',
                         isSelected: jobsState.activeFilter == 'NEW',
                         onTap: () => ref
                             .read(jobsStateProvider.notifier)
@@ -398,7 +521,7 @@ class _JobsOpportunityListScreenState
                       ),
                       const SizedBox(width: 8),
                       _FilterPill(
-                        label: 'Scheduled Trial (1)',
+                        label: 'Scheduled Trial (${jobsState.scheduledCount})',
                         isSelected: jobsState.activeFilter == 'SCHEDULED',
                         onTap: () => ref
                             .read(jobsStateProvider.notifier)
@@ -406,7 +529,7 @@ class _JobsOpportunityListScreenState
                       ),
                       const SizedBox(width: 8),
                       _FilterPill(
-                        label: 'History',
+                        label: 'History (${jobsState.historyCount})',
                         isSelected: jobsState.activeFilter == 'HISTORY',
                         onTap: () => ref
                             .read(jobsStateProvider.notifier)
@@ -416,6 +539,54 @@ class _JobsOpportunityListScreenState
                   ),
                 ),
                 const SizedBox(height: 16),
+
+                // Error Banner with Retry
+                if (jobsState.errorMessage != null) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.errorLight,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.error.withAlpha(60)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.error_outline_rounded,
+                          color: AppColors.error,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            jobsState.errorMessage!,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.error,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => ref
+                              .read(jobsStateProvider.notifier)
+                              .loadOpportunities(),
+                          child: const Text(
+                            'Retry',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.error,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
 
                 // 4. Opportunities List
                 if (jobsState.isLoading) ...[
@@ -472,6 +643,8 @@ class _JobsOpportunityListScreenState
                     (job) => _JobOpportunityCard(
                       job: job,
                       onTap: () => _onOpenJob(job),
+                      onApprove: () => _onApproveJob(job),
+                      onReject: () => _onRejectJob(job),
                     ),
                   ),
                 ],
@@ -525,9 +698,8 @@ class _JobsOpportunityListScreenState
                         ),
                       ),
                       TextButton(
-                        onPressed: () {
-                          Navigator.of(context).pushNamed(RouteNames.support);
-                        },
+                        key: const Key('bookingAssistanceCallButton'),
+                        onPressed: _handleBookingAssistanceCall,
                         style: TextButton.styleFrom(
                           foregroundColor: AppColors.primary,
                         ),
@@ -594,14 +766,26 @@ class _FilterPill extends StatelessWidget {
 }
 
 class _JobOpportunityCard extends StatelessWidget {
-  const _JobOpportunityCard({required this.job, required this.onTap});
+  const _JobOpportunityCard({
+    required this.job,
+    required this.onTap,
+    required this.onApprove,
+    required this.onReject,
+  });
 
   final JobOpportunityModel job;
   final VoidCallback onTap;
+  final VoidCallback onApprove;
+  final VoidCallback onReject;
 
   @override
   Widget build(BuildContext context) {
-    final isTrial = job.status == 'INTERVIEW_SET';
+    final status = job.status.toUpperCase();
+    final isTrial =
+        status == 'INTERVIEW_SET' ||
+        status == 'INTERVIEW_TRIAL_SCHEDULED' ||
+        status == 'TRIAL_SCHEDULED' ||
+        status == 'INTERVIEW_SCHEDULED';
 
     return GestureDetector(
       onTap: onTap,
@@ -625,93 +809,99 @@ class _JobOpportunityCard extends StatelessWidget {
           children: [
             // Status and Price Header
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isTrial
-                            ? AppColors.primarySurface
-                            : AppColors.warningLight,
-                        borderRadius: BorderRadius.circular(9999),
-                        border: Border.all(
-                          color: isTrial
-                              ? AppColors.primaryAccentPill
-                              : AppColors.warning.withAlpha(60),
+                Expanded(
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
                         ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            isTrial
-                                ? Icons.event_available
-                                : Icons.timer_outlined,
-                            size: 12,
+                        decoration: BoxDecoration(
+                          color: isTrial
+                              ? AppColors.primarySurface
+                              : AppColors.warningLight,
+                          borderRadius: BorderRadius.circular(9999),
+                          border: Border.all(
                             color: isTrial
-                                ? AppColors.primaryDark
-                                : AppColors.warning,
+                                ? AppColors.primaryAccentPill
+                                : AppColors.warning.withAlpha(60),
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            isTrial
-                                ? 'Scheduled Trial • Tomorrow'
-                                : 'Expires in 4 hrs',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isTrial
+                                  ? Icons.event_available
+                                  : Icons.timer_outlined,
+                              size: 12,
                               color: isTrial
                                   ? AppColors.primaryDark
                                   : AppColors.warning,
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.background,
-                        borderRadius: BorderRadius.circular(9999),
-                        border: Border.all(color: AppColors.borderLight),
-                      ),
-                      child: Text(
-                        job.engagementType.toDisplayLabel(),
-                        style: const TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.textSecondary,
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                job.displayStatusLabel,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: isTrial
+                                      ? AppColors.primaryDark
+                                      : AppColors.warning,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                  ],
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.background,
+                          borderRadius: BorderRadius.circular(9999),
+                          border: Border.all(color: AppColors.borderLight),
+                        ),
+                        child: Text(
+                          job.engagementType.toDisplayLabel(),
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 8),
                 RichText(
                   text: TextSpan(
                     children: [
                       TextSpan(
-                        text: '₹${job.monthlyRate} ',
+                        text: job.monthlyRate > 0 ? '₹${job.monthlyRate}' : 'Not specified',
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
                           color: AppColors.primary,
                         ),
                       ),
-                      const TextSpan(
-                        text: '/ mo',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: AppColors.textSecondary,
+                      if (job.monthlyRate > 0 && job.rateShortUnit.isNotEmpty)
+                        TextSpan(
+                          text: ' ${job.rateShortUnit}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textSecondary,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -732,25 +922,34 @@ class _JobOpportunityCard extends StatelessWidget {
             const SizedBox(height: 6),
 
             // Customer Name & Booking ID
-            Row(
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                const Icon(
-                  Icons.person_outline_rounded,
-                  size: 14,
-                  color: AppColors.textMuted,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.person_outline_rounded,
+                      size: 14,
+                      color: AppColors.textMuted,
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        job.customerName,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textHeadline,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 4),
                 Text(
-                  job.customerName,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textHeadline,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '• Booking #${job.bookingNumber}',
+                  '• Booking ${job.bookingNumber.startsWith('#') ? job.bookingNumber : '#${job.bookingNumber}'}',
                   style: const TextStyle(
                     fontSize: 11,
                     color: AppColors.textSecondary,
@@ -761,9 +960,12 @@ class _JobOpportunityCard extends StatelessWidget {
             const SizedBox(height: 8),
 
             // Area, Distance & Timings
-            Row(
+            Wrap(
+              spacing: 14,
+              runSpacing: 6,
               children: [
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     const Icon(
                       Icons.location_on_outlined,
@@ -771,17 +973,22 @@ class _JobOpportunityCard extends StatelessWidget {
                       color: AppColors.textSecondary,
                     ),
                     const SizedBox(width: 4),
-                    Text(
-                      '${job.areaName} • 12m (1.1km)',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppColors.textBody,
+                    Flexible(
+                      child: Text(
+                        [
+                          job.areaName,
+                          job.city,
+                        ].where((value) => value.trim().isNotEmpty).join(', '),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textBody,
+                        ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(width: 14),
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     const Icon(
                       Icons.schedule_rounded,
@@ -789,11 +996,13 @@ class _JobOpportunityCard extends StatelessWidget {
                       color: AppColors.textSecondary,
                     ),
                     const SizedBox(width: 4),
-                    Text(
-                      job.timings,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppColors.textBody,
+                    Flexible(
+                      child: Text(
+                        job.timings,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textBody,
+                        ),
                       ),
                     ),
                   ],
@@ -802,56 +1011,98 @@ class _JobOpportunityCard extends StatelessWidget {
             ),
             const SizedBox(height: 10),
 
-            // Service Requirements Tags (Figma)
+            // Real booking attributes from the backend snapshot.
             Wrap(
               spacing: 6,
               runSpacing: 6,
-              children: const [
-                _TagPill(label: 'Pure Veg Only'),
-                _TagPill(label: '2 Adults, 1 Kid'),
-                _TagPill(label: 'Breakfast + Prep'),
+              children: [
+                if (job.serviceCategory.trim().isNotEmpty)
+                  _TagPill(label: job.serviceCategory.toDisplayLabel()),
+                if (job.engagementType.trim().isNotEmpty)
+                  _TagPill(label: job.engagementType.toDisplayLabel()),
+                if (job.timings.trim().isNotEmpty) _TagPill(label: job.timings),
               ],
             ),
             const SizedBox(height: 14),
 
-            // Bottom CTA Action (Figma Swipe / View Details)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: AppColors.primarySurface,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.primaryAccentPill),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            if (job.canWorkerAccept) ...[
+              // Only unresponded MATCHED offers can be accepted or declined.
+              const Divider(color: Color(0xFFF1F5F9), height: 20, thickness: 1),
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.touch_app_outlined,
-                        size: 16,
-                        color: AppColors.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        isTrial
-                            ? 'View Schedule & Accept'
-                            : 'Swipe / Tap to Accept Request',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.primary,
+                  Expanded(
+                    child: SizedBox(
+                      height: 48,
+                      child: ElevatedButton.icon(
+                        onPressed: onReject,
+                        icon: const Icon(Icons.close_rounded, size: 16),
+                        label: const Text(
+                          'Decline',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFDC2626),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: const BorderSide(color: Color(0xFFB91C1C)),
+                          ),
                         ),
                       ),
-                    ],
+                    ),
                   ),
-                  const Icon(
-                    Icons.arrow_forward_rounded,
-                    size: 16,
-                    color: AppColors.primary,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: SizedBox(
+                      height: 48,
+                      child: ElevatedButton.icon(
+                        onPressed: onApprove,
+                        icon: const Icon(Icons.check_rounded, size: 16),
+                        label: const Text(
+                          'Accept Job',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF16A34A),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: const BorderSide(color: Color(0xFF15803D)),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 4),
+            ],
+            SizedBox(
+              width: double.infinity,
+              height: 40,
+              child: TextButton.icon(
+                onPressed: onTap,
+                icon: const Icon(
+                  Icons.visibility_outlined,
+                  size: 16,
+                  color: Color(0xFF0F766E),
+                ),
+                label: const Text(
+                  'View Request Details',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF0F766E),
+                  ),
+                ),
               ),
             ),
           ],

@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:sevanest_worker_app/core/utils/charge_basis.dart';
 import 'package:sevanest_worker_app/features/work_profile/data/models/work_profile_model.dart';
 import 'package:sevanest_worker_app/features/work_profile/data/repositories/work_profile_repository_impl.dart';
 
@@ -7,6 +8,7 @@ class WorkProfileState {
     this.profile = const WorkProfileModel(),
     this.availableCategories = const [],
     this.availableAreas = const [],
+    this.localSelectedBasis,
     this.isLoading = false,
     this.isSaving = false,
     this.errorMessage,
@@ -16,15 +18,25 @@ class WorkProfileState {
   final WorkProfileModel profile;
   final List<Map<String, dynamic>> availableCategories;
   final List<Map<String, dynamic>> availableAreas;
+
+  /// Holds the worker's basis choice locally in the current session when the
+  /// backend profile DTO does not yet persist `salaryPeriod`.
+  final ChargeBasis? localSelectedBasis;
   final bool isLoading;
   final bool isSaving;
   final String? errorMessage;
   final String? successMessage;
 
+  ChargeBasis? get resolvedChargeBasis =>
+      profile.chargeBasis ?? localSelectedBasis;
+
+  bool get isChargeBasisPersistedOnBackend => profile.chargeBasis != null;
+
   WorkProfileState copyWith({
     WorkProfileModel? profile,
     List<Map<String, dynamic>>? availableCategories,
     List<Map<String, dynamic>>? availableAreas,
+    ChargeBasis? localSelectedBasis,
     bool? isLoading,
     bool? isSaving,
     String? errorMessage,
@@ -35,6 +47,7 @@ class WorkProfileState {
       profile: profile ?? this.profile,
       availableCategories: availableCategories ?? this.availableCategories,
       availableAreas: availableAreas ?? this.availableAreas,
+      localSelectedBasis: localSelectedBasis ?? this.localSelectedBasis,
       isLoading: isLoading ?? this.isLoading,
       isSaving: isSaving ?? this.isSaving,
       errorMessage: clearErrors ? null : (errorMessage ?? this.errorMessage),
@@ -65,8 +78,12 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
         areasFuture,
       ]);
       final profile = results[0] as WorkProfileModel;
-      final categories = results[1] as List<Map<String, dynamic>>;
-      final areas = results[2] as List<Map<String, dynamic>>;
+      final categories = (results[1] as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      final areas = (results[2] as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
 
       // Enrich category names if needed
       final catNames = <String>[];
@@ -96,13 +113,17 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
         areaNames: areaNames.isNotEmpty ? areaNames : profile.areaNames,
       );
 
+      ChargeBasis? savedBasis = state.localSelectedBasis;
+
       state = state.copyWith(
         isLoading: false,
         profile: enriched,
         availableCategories: categories,
         availableAreas: areas,
+        localSelectedBasis: savedBasis ?? state.localSelectedBasis,
       );
     } catch (e) {
+      if (!ref.mounted) return;
       state = state.copyWith(
         isLoading: false,
         errorMessage: 'Failed to load work profile: $e',
@@ -112,17 +133,18 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
 
   Future<bool> updateRoles(List<String> categoryIds) async {
     state = state.copyWith(isSaving: true, clearErrors: true);
+    final updatedCats = <String>[];
+    for (final id in categoryIds) {
+      final match = state.availableCategories.firstWhere(
+        (c) => c['id']?.toString() == id,
+        orElse: () => <String, dynamic>{},
+      );
+      if (match['name'] != null) updatedCats.add(match['name'].toString());
+    }
+
     final repository = ref.read(workProfileRepositoryProvider);
     try {
       await repository.updateRoles(categoryIds);
-      final updatedCats = <String>[];
-      for (final id in categoryIds) {
-        final match = state.availableCategories.firstWhere(
-          (c) => c['id']?.toString() == id,
-          orElse: () => <String, dynamic>{},
-        );
-        if (match['name'] != null) updatedCats.add(match['name'].toString());
-      }
       state = state.copyWith(
         isSaving: false,
         profile: state.profile.copyWith(
@@ -147,6 +169,17 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
     required List<Map<String, dynamic>> timeWindows,
   }) async {
     state = state.copyWith(isSaving: true, clearErrors: true);
+    final updatedAreaNames = <String>[];
+    for (final id in areaIds) {
+      final match = state.availableAreas.firstWhere(
+        (a) => a['id']?.toString() == id,
+        orElse: () => <String, dynamic>{},
+      );
+      if (match['name'] != null) {
+        updatedAreaNames.add(match['name'].toString());
+      }
+    }
+
     final repository = ref.read(workProfileRepositoryProvider);
     try {
       await repository.updateAvailability(
@@ -154,16 +187,6 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
         areaIds: areaIds,
         timeWindows: timeWindows,
       );
-      final updatedAreaNames = <String>[];
-      for (final id in areaIds) {
-        final match = state.availableAreas.firstWhere(
-          (a) => a['id']?.toString() == id,
-          orElse: () => <String, dynamic>{},
-        );
-        if (match['name'] != null) {
-          updatedAreaNames.add(match['name'].toString());
-        }
-      }
       state = state.copyWith(
         isSaving: false,
         profile: state.profile.copyWith(
@@ -188,7 +211,16 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
     required int experienceYears,
     required List<String> languages,
     required int expectedSalary,
+    String? salaryPeriod,
   }) async {
+    if (expectedSalary <= 0) {
+      state = state.copyWith(
+        errorMessage: 'Enter a valid positive charge amount in ₹.',
+      );
+      return false;
+    }
+
+    final parsedBasis = ChargeBasis.tryParse(salaryPeriod);
     state = state.copyWith(isSaving: true, clearErrors: true);
     final repository = ref.read(workProfileRepositoryProvider);
     try {
@@ -197,14 +229,19 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
         languages: languages,
         expectedSalary: expectedSalary,
       );
+      final updatedProfile = state.profile.copyWith(
+        experienceYears: experienceYears,
+        languages: languages,
+        expectedSalary: expectedSalary,
+      );
+
+      // BUG-37: Clean, user-friendly confirmation message without exposing internal backend schema details
+      const notice = 'Languages and fixing charge updated successfully.';
       state = state.copyWith(
         isSaving: false,
-        profile: state.profile.copyWith(
-          experienceYears: experienceYears,
-          languages: languages,
-          expectedSalary: expectedSalary,
-        ),
-        successMessage: 'Profile details updated successfully',
+        profile: updatedProfile,
+        localSelectedBasis: parsedBasis,
+        successMessage: notice,
       );
       return true;
     } catch (e) {
@@ -218,6 +255,10 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
 
   void clearMessages() {
     state = state.copyWith(clearErrors: true);
+  }
+
+  void reset() {
+    state = const WorkProfileState();
   }
 }
 

@@ -1,9 +1,15 @@
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
+import 'package:sevanest_worker_app/core/utils/document_validation_utils.dart';
+import 'package:sevanest_worker_app/core/utils/phone_number_utils.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/shared/widgets/responsive_layout.dart';
 
 class ResubmitDocumentScreen extends ConsumerStatefulWidget {
   const ResubmitDocumentScreen({
@@ -13,14 +19,15 @@ class ResubmitDocumentScreen extends ConsumerStatefulWidget {
     this.reviewerRemarks,
     this.rejectionCode,
     this.isTerminal = false,
+    this.isInitialUpload = false,
   });
 
-  final String
-  checkType; // 'IDENTITY', 'ADDRESS', 'EMPLOYMENT', 'LICENSE', 'POLICE_VERIFICATION'
+  final String checkType; // 'IDENTITY', 'ADDRESS', 'PREVIOUS_EMPLOYMENT', 'LICENSE', 'POLICE_VERIFICATION', 'SKILL_CERTIFICATE'
   final String checkTitle;
   final String? reviewerRemarks;
   final String? rejectionCode;
   final bool isTerminal;
+  final bool isInitialUpload;
 
   @override
   ConsumerState<ResubmitDocumentScreen> createState() =>
@@ -30,7 +37,13 @@ class ResubmitDocumentScreen extends ConsumerStatefulWidget {
 class _ResubmitDocumentScreenState
     extends ConsumerState<ResubmitDocumentScreen> {
   final _picker = ImagePicker();
-  XFile? _selectedFile;
+
+  String? _selectedFilePath;
+  String? _selectedFileName;
+  int? _selectedFileSize;
+  Uint8List? _selectedFileBytes;
+  bool _isPdfSelected = false;
+
   bool _isUploading = false;
   String? _uploadError;
 
@@ -39,11 +52,14 @@ class _ResubmitDocumentScreenState
   String? _expiresOnError;
   late bool _isTerminalLocal;
 
+  bool get _isAadhaarCheck {
+    final ct = widget.checkType.toUpperCase();
+    return ct == 'IDENTITY' || ct.contains('AADHAAR');
+  }
+
   bool get _requiresExpiryDate {
     final ct = widget.checkType.toUpperCase();
-    return ct.contains('LICENSE') ||
-        ct.contains('SKILL') ||
-        ct.contains('POLICE');
+    return ct.contains('LICENSE') || ct.contains('POLICE');
   }
 
   @override
@@ -61,8 +77,68 @@ class _ResubmitDocumentScreenState
     super.dispose();
   }
 
+  Future<void> _pickPdf() async {
+    if (_isTerminalLocal || _isUploading) return;
+    try {
+      final picked = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
+      );
+      if (picked == null || !mounted) return;
+
+      final name = picked.name;
+      final path = picked.path;
+
+      List<int> bytes;
+      try {
+        bytes = await picked.readAsBytes();
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _uploadError = DocumentValidationUtils.fileReadErrorMessage;
+        });
+        return;
+      }
+
+      final validation = DocumentValidationUtils.validateDocumentFile(
+        fileName: name,
+        bytes: bytes,
+        pdfOnly: true,
+        maxBytes: DocumentValidationUtils.maxFileSize10Mb,
+      );
+
+      if (!validation.isValid) {
+        if (!mounted) return;
+        setState(() {
+          _uploadError = validation.errorMessage;
+          _selectedFilePath = null;
+          _selectedFileName = null;
+          _selectedFileSize = null;
+          _selectedFileBytes = null;
+          _isPdfSelected = false;
+        });
+        return;
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _selectedFilePath = path;
+        _selectedFileName = name;
+        _selectedFileSize = bytes.length;
+        _selectedFileBytes = Uint8List.fromList(bytes);
+        _isPdfSelected = true;
+        _uploadError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _uploadError = DocumentValidationUtils.fileReadErrorMessage;
+      });
+    }
+  }
+
   Future<void> _pickImage(ImageSource source) async {
-    if (_isTerminalLocal) return;
+    if (_isTerminalLocal || _isUploading) return;
     try {
       final picked = await _picker.pickImage(
         source: source,
@@ -71,8 +147,27 @@ class _ResubmitDocumentScreenState
         imageQuality: 85,
       );
       if (picked != null) {
+        final bytes = await picked.readAsBytes();
+        final validation = DocumentValidationUtils.validateDocumentFile(
+          fileName: picked.name,
+          bytes: bytes,
+          maxBytes: DocumentValidationUtils.maxFileSize10Mb,
+        );
+        if (!validation.isValid) {
+          if (!mounted) return;
+          setState(() {
+            _uploadError = validation.errorMessage ??
+                DocumentValidationUtils.invalidFileContentMessage;
+          });
+          return;
+        }
+        if (!mounted) return;
         setState(() {
-          _selectedFile = picked;
+          _selectedFilePath = picked.path;
+          _selectedFileName = picked.name;
+          _selectedFileSize = bytes.length;
+          _selectedFileBytes = bytes;
+          _isPdfSelected = false;
           _uploadError = null;
         });
       }
@@ -110,11 +205,25 @@ class _ResubmitDocumentScreenState
   Future<void> _handleUploadAndSubmit() async {
     if (_isUploading || _isTerminalLocal) return;
 
-    if (_selectedFile == null) {
+    if (_selectedFileBytes == null || _selectedFileName == null) {
       setState(() {
         _uploadError = 'Upload the required document.';
       });
       return;
+    }
+
+    if (_isAadhaarCheck) {
+      final validation = DocumentValidationUtils.validateAadhaarPdf(
+        fileName: _selectedFileName,
+        bytes: _selectedFileBytes,
+        maxBytes: DocumentValidationUtils.maxFileSize5Mb,
+      );
+      if (!validation.isValid) {
+        setState(() {
+          _uploadError = validation.errorMessage;
+        });
+        return;
+      }
     }
 
     String? expiresOn;
@@ -154,20 +263,23 @@ class _ResubmitDocumentScreenState
 
     final repo = ref.read(onboardingRepositoryProvider);
     try {
-      final bytes = await _selectedFile!.readAsBytes();
-      if (bytes.length > 5 * 1024 * 1024) {
+      final bytes = _selectedFileBytes!;
+      final validation = DocumentValidationUtils.validateDocumentFile(
+        fileName: _selectedFileName,
+        bytes: bytes,
+        pdfOnly: _isAadhaarCheck,
+        maxBytes: DocumentValidationUtils.maxFileSize10Mb,
+      );
+      if (!validation.isValid || validation.contentType == null) {
+        if (!mounted) return;
         setState(() {
           _isUploading = false;
-          _uploadError =
-              'File size exceeds 5MB limit. Please select a smaller photo or document.';
+          _uploadError = validation.errorMessage ??
+              DocumentValidationUtils.invalidFileContentMessage;
         });
         return;
       }
-
-      final ext = _selectedFile!.name.toLowerCase();
-      final contentType = ext.endsWith('.pdf')
-          ? 'application/pdf'
-          : (ext.endsWith('.png') ? 'image/png' : 'image/jpeg');
+      final contentType = validation.contentType!;
 
       final instruction = await repo.requestDocumentUpload(
         checkType: widget.checkType,
@@ -179,10 +291,22 @@ class _ResubmitDocumentScreenState
         uploadUrl: instruction.uploadUrl,
         httpMethod: instruction.httpMethod,
         fileBytes: bytes,
-        contentType: instruction.contentType,
+        contentType: instruction.contentType.isNotEmpty
+            ? instruction.contentType
+            : contentType,
       );
 
       await repo.confirmDocumentUpload(instruction.documentId);
+      await ref.read(onboardingStateProvider.notifier).recordDocumentUpload(
+        checkType: widget.checkType,
+        documentId: instruction.documentId,
+        localFilePath: _selectedFilePath ?? '',
+        fileName: _selectedFileName!,
+        fileSizeBytes: bytes.length,
+        contentType: contentType,
+        status: 'UPLOADED',
+        isUploaded: true,
+      );
       await repo.submitCheck(
         widget.checkType,
         documentNumber: documentNumber,
@@ -197,7 +321,9 @@ class _ResubmitDocumentScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '${widget.checkTitle} re-uploaded and sent for review.',
+            widget.isInitialUpload
+                ? '${widget.checkTitle} uploaded and sent for review.'
+                : '${widget.checkTitle} re-uploaded and sent for review.',
           ),
           backgroundColor: AppColors.success,
           behavior: SnackBarBehavior.floating,
@@ -223,191 +349,88 @@ class _ResubmitDocumentScreenState
         return;
       }
 
+      final cleanErr = PhoneNumberUtils.sanitizeErrorMessage(
+        errStr,
+        defaultMessage: 'Document upload failed. Please check the file and try again.',
+      );
       final userMessage = isLocked
           ? 'This check is currently under review or already approved and cannot be modified.'
-          : 'Upload failed: $e. Tap Retry to try again.';
+          : '$cleanErr Tap Retry to try again.';
       setState(() {
         _isUploading = false;
         _uploadError = userMessage;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(userMessage),
-          backgroundColor: AppColors.error,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final remarks =
-        widget.reviewerRemarks ??
-        'The uploaded image was unclear or edges were cut off. Please ensure all 4 corners are visible with no glare.';
+    final hasRemarks =
+        widget.reviewerRemarks != null && widget.reviewerRemarks!.isNotEmpty;
 
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(
-        backgroundColor: AppColors.background,
-        elevation: 0,
-        surfaceTintColor: Colors.transparent,
-        leading: IconButton(
-          icon: const Icon(
-            Icons.arrow_back_ios_new_rounded,
-            size: 18,
-            color: AppColors.textNavy,
-          ),
-          onPressed: () => Navigator.pop(context),
+        title: Text(
+          widget.isInitialUpload
+              ? 'Upload ${widget.checkTitle}'
+              : 'Resubmit ${widget.checkTitle}',
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
         ),
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Image.asset(
-              'assets/images/sevanest_icon.png',
-              width: 24,
-              height: 24,
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                _isTerminalLocal
-                    ? 'Disqualified Check'
-                    : 'Resubmit ${widget.checkTitle}',
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.textHeadline,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
+        backgroundColor: Colors.white,
+        foregroundColor: AppColors.textHeadline,
+        elevation: 0,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Container(color: AppColors.borderLight, height: 1),
         ),
       ),
+      backgroundColor: AppColors.background,
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20.0),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Terminal Check Notice or Reviewer Remarks Card
-              if (_isTerminalLocal)
+              // 409 CHECK_DISQUALIFIED Terminal Banner
+              if (_isTerminalLocal) ...[
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: AppColors.errorLight,
+                    color: const Color(0xFFFEF2F2),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.error.withAlpha(120)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.block_rounded,
-                            color: AppColors.error,
-                            size: 22,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              widget.rejectionCode != null
-                                  ? 'Disqualified Check (${widget.rejectionCode})'
-                                  : 'Check Permanently Disqualified',
-                              style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
-                                color: AppColors.error,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        remarks,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: AppColors.textHeadline,
-                          height: 1.4,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'This check has been permanently disqualified by compliance operations. Resubmission is not permitted.',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppColors.error,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: AppColors.warningLight.withAlpha(120),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.warning.withAlpha(100)),
+                    border: Border.all(
+                      color: const Color(0xFFEF4444),
+                      width: 1.5,
+                    ),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Icon(
-                        Icons.info_outline_rounded,
-                        color: AppColors.warning,
-                        size: 22,
+                        Icons.block_rounded,
+                        color: Color(0xFFDC2626),
+                        size: 24,
                       ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              children: [
-                                const Text(
-                                  'Action Needed: Reviewer Remark',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.bold,
-                                    color: AppColors.textHeadline,
-                                  ),
-                                ),
-                                if (widget.rejectionCode != null) ...[
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.warning.withAlpha(40),
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      widget.rejectionCode!,
-                                      style: const TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                        color: Color(0xFF92400E),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
+                            const Text(
+                              'Resubmission Closed',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF991B1B),
+                              ),
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              remarks,
+                              'This verification has been disqualified or closed permanently (${widget.rejectionCode ?? 'DISQUALIFIED'}). Contact SevaNest support for assistance.',
                               style: const TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textBody,
+                                fontSize: 12,
+                                color: Color(0xFF7F1D1D),
                                 height: 1.4,
                               ),
                             ),
@@ -417,100 +440,130 @@ class _ResubmitDocumentScreenState
                     ],
                   ),
                 ),
-              const SizedBox(height: 24),
+                const SizedBox(height: 24),
+              ],
 
-              if (_isTerminalLocal) ...[
-                // Resubmission blocked for terminal checks
-                SizedBox(
+              // Reviewer Remarks Banner
+              if (hasRemarks && !_isTerminalLocal) ...[
+                Container(
                   width: double.infinity,
-                  height: 50,
-                  child: OutlinedButton.icon(
-                    onPressed: () => Navigator.pop(context),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.textNavy,
-                      side: const BorderSide(color: AppColors.borderLight),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFFFDE68A),
+                      width: 1.2,
                     ),
-                    icon: const Icon(Icons.arrow_back_rounded, size: 16),
-                    label: const Text('Back to Verification Status'),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            color: Color(0xFFB45309),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          const Text(
+                            'Action Needed: Reviewer Remark',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF92400E),
+                            ),
+                          ),
+                          if (widget.rejectionCode != null) ...[
+                            const Spacer(),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFEF3C7),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                widget.rejectionCode!,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFFB45309),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        widget.reviewerRemarks!,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: Color(0xFF78350F),
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ] else ...[
-                // Optional Document Number Field
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Document / Certificate Number (Optional)',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textHeadline,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    TextFormField(
-                      controller: _docNumberController,
-                      decoration: InputDecoration(
-                        hintText: 'e.g. DL-0420110012345 or certificate ID',
-                        helperText:
-                            'Only the last 4 characters are kept and masked by server for privacy.',
-                        helperMaxLines: 2,
-                        filled: true,
-                        fillColor: Colors.white,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: const BorderSide(
-                            color: AppColors.borderLight,
-                          ),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: const BorderSide(
-                            color: AppColors.borderLight,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 24),
+              ],
 
-                // Expiry Date Field
+              if (!_isTerminalLocal) ...[
+                // Document Details (Optional documentNumber, Conditional expiresOn)
+                Text(
+                  '${widget.checkTitle} Details',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.textHeadline,
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // Document Number Field
+                TextField(
+                  controller: _docNumberController,
+                  decoration: InputDecoration(
+                    labelText: 'Document Number (Optional)',
+                    hintText: 'e.g. 1234 5678 9012',
+                    filled: true,
+                    fillColor: Colors.white,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: AppColors.borderLight),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: AppColors.borderLight),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // Expiry Date Field (Required for License, Skill, Police)
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      _requiresExpiryDate
-                          ? 'Document Expiry Date (Required)'
-                          : 'Document Expiry Date (Optional)',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: _requiresExpiryDate
-                            ? AppColors.textNavy
-                            : AppColors.textHeadline,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    TextFormField(
+                    TextField(
                       controller: _expiresOnController,
                       readOnly: true,
                       onTap: _pickExpiryDate,
                       decoration: InputDecoration(
-                        hintText: 'YYYY-MM-DD (e.g. 2028-12-31)',
-                        suffixIcon: IconButton(
-                          icon: const Icon(
-                            Icons.calendar_today_rounded,
-                            size: 18,
-                            color: AppColors.primary,
-                          ),
-                          onPressed: _pickExpiryDate,
-                        ),
+                        labelText: _requiresExpiryDate
+                            ? 'Expiry Date (YYYY-MM-DD) *'
+                            : 'Expiry Date (Optional, YYYY-MM-DD)',
+                        hintText: 'Select future date',
                         filled: true,
                         fillColor: Colors.white,
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.calendar_today_rounded, size: 20),
+                          onPressed: _pickExpiryDate,
+                        ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(8),
                           borderSide: BorderSide(
@@ -544,129 +597,428 @@ class _ResubmitDocumentScreenState
                 ),
                 const SizedBox(height: 24),
 
-                // Framing Guide & Capture Box
-                const Text(
-                  'Capture Replacement Document',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.textHeadline,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Position your original document within the frame. Ensure good lighting and legible text.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                GestureDetector(
-                  onTap: () => _pickImage(ImageSource.camera),
-                  child: Container(
-                    width: double.infinity,
-                    height: 220,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: _uploadError != null
-                            ? AppColors.error
-                            : AppColors.borderLight,
-                        width: _uploadError != null ? 1.5 : 1,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withAlpha(6),
-                          blurRadius: 4,
-                          offset: const Offset(0, 1),
-                        ),
-                      ],
+                // Upload Box
+                if (_isAadhaarCheck) ...[
+                  // PDF-Only Section for Aadhaar / Identity Proof
+                  const Text(
+                    'Upload Replacement Document',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textHeadline,
                     ),
-                    child: _selectedFile != null
-                        ? ClipRRect(
-                            borderRadius: BorderRadius.circular(12),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                Image.file(
-                                  File(_selectedFile!.path),
-                                  fit: BoxFit.cover,
-                                ),
-                                Positioned(
-                                  bottom: 12,
-                                  right: 12,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black.withAlpha(160),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: const Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          Icons.check_circle_rounded,
-                                          size: 14,
-                                          color: Colors.white,
-                                        ),
-                                        SizedBox(width: 4),
-                                        Text(
-                                          'Photo Selected',
-                                          style: TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 11,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          )
-                        : Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Select your Aadhaar document in PDF format (e-Aadhaar or scanned PDF).',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  if (_selectedFileBytes != null)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppColors.success,
+                          width: 1.5,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withAlpha(6),
+                            blurRadius: 4,
+                            offset: const Offset(0, 1),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
                             children: [
                               Container(
-                                width: 56,
-                                height: 56,
-                                decoration: const BoxDecoration(
+                                width: 48,
+                                height: 48,
+                                decoration: BoxDecoration(
                                   color: AppColors.primarySurface,
-                                  shape: BoxShape.circle,
+                                  borderRadius: BorderRadius.circular(8),
                                 ),
                                 child: const Icon(
-                                  Icons.camera_alt_rounded,
-                                  size: 28,
+                                  Icons.picture_as_pdf_rounded,
+                                  size: 26,
                                   color: AppColors.primaryDark,
                                 ),
                               ),
-                              const SizedBox(height: 12),
-                              const Text(
-                                'Tap to Capture with Camera',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.textHeadline,
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _selectedFileName ?? 'Aadhaar.pdf',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.textHeadline,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      DocumentValidationUtils.formatBytesToMb(
+                                          _selectedFileSize ?? 0),
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(height: 4),
-                              const Text(
-                                'JPG or PNG up to 5 MB',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.textMuted,
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.success.withAlpha(24),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.check_circle_rounded,
+                                      size: 13,
+                                      color: AppColors.success,
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'PDF Selected',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.success,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
                           ),
+                          const SizedBox(height: 12),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              TextButton.icon(
+                                onPressed: _pickPdf,
+                                icon: const Icon(Icons.refresh_rounded, size: 16),
+                                label: const Text('Change PDF'),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: AppColors.primaryDark,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              TextButton.icon(
+                                onPressed: () {
+                                  setState(() {
+                                    _selectedFilePath = null;
+                                    _selectedFileName = null;
+                                    _selectedFileSize = null;
+                                    _selectedFileBytes = null;
+                                    _isPdfSelected = false;
+                                    _uploadError = null;
+                                  });
+                                },
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 16,
+                                  color: AppColors.error,
+                                ),
+                                label: const Text(
+                                  'Remove',
+                                  style: TextStyle(color: AppColors.error),
+                                ),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    InkWell(
+                      onTap: _pickPdf,
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        width: double.infinity,
+                        constraints: const BoxConstraints(minHeight: 180),
+                        padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _uploadError != null
+                                ? AppColors.error
+                                : AppColors.borderLight,
+                            width: _uploadError != null ? 1.5 : 1,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withAlpha(6),
+                              blurRadius: 4,
+                              offset: const Offset(0, 1),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Container(
+                              width: 56,
+                              height: 56,
+                              decoration: const BoxDecoration(
+                                color: AppColors.primarySurface,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.picture_as_pdf_rounded,
+                                size: 28,
+                                color: AppColors.primaryDark,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            const Text(
+                              'Choose Aadhaar PDF',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textHeadline,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'PDF format only (up to 5 MB)',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ] else ...[
+                  // Framing Guide & Capture Box for non-Aadhaar checks (Address, License, Reference, Skill, Police)
+                  Text(
+                    widget.isInitialUpload
+                        ? 'Select or Capture Document'
+                        : 'Capture Replacement Document',
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textHeadline,
+                    ),
                   ),
-                ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Position your original document within the frame. Ensure good lighting and legible text.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  GestureDetector(
+                    onTap: () => _pickImage(ImageSource.camera),
+                    child: Container(
+                      width: double.infinity,
+                      constraints: const BoxConstraints(minHeight: 200),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _uploadError != null
+                              ? AppColors.error
+                              : AppColors.borderLight,
+                          width: _uploadError != null ? 1.5 : 1,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withAlpha(6),
+                            blurRadius: 4,
+                            offset: const Offset(0, 1),
+                          ),
+                        ],
+                      ),
+                      child: _selectedFileBytes != null && !_isPdfSelected
+                          ? SizedBox(
+                              height: 220,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(12),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    _selectedFilePath != null &&
+                                            File(_selectedFilePath!).existsSync()
+                                        ? Image.file(
+                                            File(_selectedFilePath!),
+                                            fit: BoxFit.cover,
+                                          )
+                                        : Image.memory(
+                                            _selectedFileBytes!,
+                                            fit: BoxFit.cover,
+                                          ),
+                                    Positioned(
+                                      bottom: 12,
+                                      right: 12,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 6,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black.withAlpha(160),
+                                          borderRadius: BorderRadius.circular(
+                                            6,
+                                          ),
+                                        ),
+                                        child: const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.check_circle_rounded,
+                                              size: 14,
+                                              color: Colors.white,
+                                            ),
+                                            SizedBox(width: 4),
+                                            Text(
+                                              'Photo Selected',
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : Padding(
+                              padding: const EdgeInsets.all(20),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Container(
+                                    width: 56,
+                                    height: 56,
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.primarySurface,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.camera_alt_rounded,
+                                      size: 28,
+                                      color: AppColors.primaryDark,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  const Text(
+                                    'Tap to Capture with Camera',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.textHeadline,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  const Text(
+                                    'JPG or PNG up to 5 MB',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 12),
+                  Center(
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      children: [
+                        TextButton.icon(
+                          onPressed: () => _pickImage(ImageSource.gallery),
+                          icon: const Icon(Icons.photo_library_outlined, size: 16),
+                          label: const Text('Or choose from photo gallery'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.primaryDark,
+                          ),
+                        ),
+                        TextButton.icon(
+                          key: const Key('pickOptionalPdfButton'),
+                          onPressed: _pickPdf,
+                          icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                          label: const Text('Or choose a PDF document'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.primaryDark,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_isPdfSelected && _selectedFileName != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0FDF4),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.primaryLight),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.picture_as_pdf_rounded, color: AppColors.primaryDark, size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${_selectedFileName!} (${DocumentValidationUtils.formatBytesToMb(_selectedFileSize ?? 0)})',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textHeadline,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
 
                 if (_uploadError != null) ...[
                   const SizedBox(height: 6),
@@ -696,28 +1048,21 @@ class _ResubmitDocumentScreenState
                   ),
                 ],
 
-                const SizedBox(height: 12),
-                Center(
-                  child: TextButton.icon(
-                    onPressed: () => _pickImage(ImageSource.gallery),
-                    icon: const Icon(Icons.photo_library_outlined, size: 16),
-                    label: const Text('Or choose from photo gallery'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: AppColors.primaryDark,
-                    ),
-                  ),
-                ),
                 const SizedBox(height: 36),
 
                 // Submit Button
-                SizedBox(
-                  width: double.infinity,
-                  height: 50,
+                ResponsiveButtonBox(
+                  minHeight: 50,
                   child: ElevatedButton(
                     onPressed: _isUploading ? null : _handleUploadAndSubmit,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primary,
                       foregroundColor: Colors.white,
+                      minimumSize: const Size(64, 50),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 12,
+                      ),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(8),
                       ),
@@ -725,6 +1070,7 @@ class _ResubmitDocumentScreenState
                     child: _isUploading
                         ? const Row(
                             mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
                               SizedBox(
                                 width: 20,
@@ -734,17 +1080,50 @@ class _ResubmitDocumentScreenState
                                   strokeWidth: 2,
                                 ),
                               ),
-                              SizedBox(width: 12),
-                              Text('Uploading & Encrypting...'),
+                              SizedBox(width: 10),
+                              Text(
+                                'Uploading & Submitting...',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                             ],
                           )
-                        : const Text(
-                            'Upload & Resubmit',
-                            style: TextStyle(
+                        : Text(
+                            widget.isInitialUpload
+                                ? 'Upload & Submit'
+                                : 'Upload & Resubmit',
+                            style: const TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
+                  ),
+                ),
+              ] else ...[
+                // Resubmission blocked for terminal checks
+                ResponsiveButtonBox(
+                  minHeight: 50,
+                  child: OutlinedButton.icon(
+                    onPressed: () => Navigator.pop(context),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.textNavy,
+                      minimumSize: const Size(64, 50),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      side: const BorderSide(color: AppColors.borderLight),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                    label: const Text(
+                      'Back to Verification Status',
+                      textAlign: TextAlign.center,
+                    ),
                   ),
                 ),
               ],

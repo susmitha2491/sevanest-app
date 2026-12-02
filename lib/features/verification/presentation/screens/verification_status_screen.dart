@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -21,13 +22,52 @@ class VerificationStatusScreen extends ConsumerStatefulWidget {
 class _VerificationStatusScreenState
     extends ConsumerState<VerificationStatusScreen> {
   bool _isRefreshing = false;
+  Timer? _pollTimer;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(onboardingStateProvider.notifier).loadInitialProgress();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await ref.read(onboardingStateProvider.notifier).loadInitialProgress();
+      if (mounted) _startActivationPolling();
     });
+  }
+
+  void _startActivationPolling() {
+    final currentAppStatus = ref
+        .read(onboardingStateProvider)
+        .verificationStatus
+        ?.applicationStatus
+        ?.toUpperCase();
+    if (currentAppStatus == 'ACTIVE' || currentAppStatus == 'REJECTED') {
+      _pollTimer?.cancel();
+      return;
+    }
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
+      if (!mounted) return;
+      final status = ref
+          .read(onboardingStateProvider)
+          .verificationStatus
+          ?.applicationStatus
+          ?.toUpperCase();
+      if (status == 'ACTIVE' || status == 'REJECTED') {
+        _pollTimer?.cancel();
+        return;
+      }
+      try {
+        await ref
+            .read(onboardingStateProvider.notifier)
+            .loadInitialProgress(silent: true);
+      } catch (_) {}
+    });
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _handleRefresh() async {
@@ -98,7 +138,9 @@ class _VerificationStatusScreenState
       case 'EMPLOYMENT':
       case 'REFERENCE':
       case 'REFERENCES':
-        return '6. Prior Employer Reference';
+      case 'PRIOR_REFERENCE':
+      case 'EXPERIENCE_LETTER':
+        return '6. Prior Employee Reference';
       case 'EMERGENCY_CONTACT':
         return 'Emergency Contact';
       default:
@@ -174,8 +216,8 @@ class _VerificationStatusScreenState
 
     // 1. Mobile OTP Pre-Check
     final otpCheck = findServerCheck(['MOBILE_OTP', 'OTP', 'PHONE_OTP']);
+    handledCheckTypes.addAll(['MOBILE_OTP', 'OTP', 'PHONE_OTP']);
     if (otpCheck != null) {
-      handledCheckTypes.add(otpCheck.checkType.toUpperCase());
       items.add(
         _CheckDisplayItem(
           checkType: otpCheck.checkType,
@@ -209,8 +251,8 @@ class _VerificationStatusScreenState
 
     // 2. Identity Proof (Aadhaar)
     final idCheck = findServerCheck(['IDENTITY', 'AADHAAR', 'GOVERNMENT_ID']);
+    handledCheckTypes.addAll(['IDENTITY', 'AADHAAR', 'GOVERNMENT_ID']);
     if (idCheck != null) {
-      handledCheckTypes.add(idCheck.checkType.toUpperCase());
       items.add(
         _CheckDisplayItem(
           checkType: idCheck.checkType,
@@ -237,8 +279,8 @@ class _VerificationStatusScreenState
 
     // 3. Residential Address Proof
     final addrCheck = findServerCheck(['ADDRESS', 'RESIDENTIAL_ADDRESS']);
+    handledCheckTypes.addAll(['ADDRESS', 'RESIDENTIAL_ADDRESS']);
     if (addrCheck != null) {
-      handledCheckTypes.add(addrCheck.checkType.toUpperCase());
       items.add(
         _CheckDisplayItem(
           checkType: addrCheck.checkType,
@@ -269,8 +311,12 @@ class _VerificationStatusScreenState
       'POLICE',
       'CRIMINAL_DECLARATION',
     ]);
+    handledCheckTypes.addAll([
+      'POLICE_VERIFICATION',
+      'POLICE',
+      'CRIMINAL_DECLARATION',
+    ]);
     if (crimCheck != null) {
-      handledCheckTypes.add(crimCheck.checkType.toUpperCase());
       items.add(
         _CheckDisplayItem(
           checkType: crimCheck.checkType,
@@ -295,14 +341,18 @@ class _VerificationStatusScreenState
       );
     }
 
-    // 5. Skill Certificate / License
+    // 5. Skill Certificate / License (Single Consolidated Item)
     final skillCheck = findServerCheck([
       'SKILL_CERTIFICATE',
       'SKILL',
       'LICENSE',
     ]);
+    handledCheckTypes.addAll([
+      'SKILL_CERTIFICATE',
+      'SKILL',
+      'LICENSE',
+    ]);
     if (skillCheck != null) {
-      handledCheckTypes.add(skillCheck.checkType.toUpperCase());
       items.add(
         _CheckDisplayItem(
           checkType: skillCheck.checkType,
@@ -318,7 +368,9 @@ class _VerificationStatusScreenState
     } else {
       final hasSkillDocInDraft =
           draft?['skillCertificateBytes'] != null ||
-          draft?['skillCertificateMeta'] != null;
+          draft?['skillCertificateMeta'] != null ||
+          draft?['isSkillUploaded'] == true ||
+          draft?['skillCertPath'] != null;
       items.add(
         _CheckDisplayItem(
           checkType: 'SKILL_CERTIFICATE',
@@ -333,19 +385,28 @@ class _VerificationStatusScreenState
       );
     }
 
-    // 6. Prior Employer Reference
+    // 6. Prior Employee Reference
     final refCheck = findServerCheck([
       'PREVIOUS_EMPLOYMENT',
       'EMPLOYMENT',
       'REFERENCE',
       'REFERENCES',
+      'PRIOR_REFERENCE',
+      'EXPERIENCE_LETTER',
+    ]);
+    handledCheckTypes.addAll([
+      'PREVIOUS_EMPLOYMENT',
+      'EMPLOYMENT',
+      'REFERENCE',
+      'REFERENCES',
+      'PRIOR_REFERENCE',
+      'EXPERIENCE_LETTER',
     ]);
     if (refCheck != null) {
-      handledCheckTypes.add(refCheck.checkType.toUpperCase());
       items.add(
         _CheckDisplayItem(
           checkType: refCheck.checkType,
-          title: '6. Prior Employer Reference',
+          title: '6. Prior Employee Reference',
           status: refCheck.status,
           subtitle: _subtitleForCheck(refCheck),
           remarks: refCheck.effectiveRemark,
@@ -356,23 +417,30 @@ class _VerificationStatusScreenState
       );
     } else {
       final prevEmp = profile?.previousEmployer;
-      final hasEmployer = prevEmp != null && prevEmp.name.trim().isNotEmpty;
+      final hasEmployer = prevEmp != null &&
+          (prevEmp.name.trim().isNotEmpty || prevEmp.mobile.trim().isNotEmpty);
+      final hasDraftRef = draft?['isExperienceLetterUploaded'] == true ||
+          draft?['isReferenceUploaded'] == true ||
+          draft?['referenceLetterPath'] != null;
+      final isSubmittedRef = hasEmployer || hasDraftRef;
       items.add(
         _CheckDisplayItem(
           checkType: 'PREVIOUS_EMPLOYMENT',
-          title: '6. Prior Employer Reference',
-          status: hasEmployer ? 'SUBMITTED' : 'NOT_SUBMITTED',
-          subtitle: hasEmployer
-              ? 'Employer details submitted — Pending verification call'
+          title: '6. Prior Employee Reference',
+          status: isSubmittedRef ? 'SUBMITTED' : 'NOT_SUBMITTED',
+          subtitle: isSubmittedRef
+              ? 'Reference document submitted — Pending verification review'
               : 'Not submitted. Tap to provide reference details.',
-          canResubmit: !hasEmployer,
+          canResubmit: !isSubmittedRef,
         ),
       );
     }
 
     // Additional backend checks (e.g. EMERGENCY_CONTACT)
     for (final c in serverChecks) {
-      if (!handledCheckTypes.contains(c.checkType.toUpperCase())) {
+      final normType = c.checkType.toUpperCase();
+      if (!handledCheckTypes.contains(normType)) {
+        handledCheckTypes.add(normType);
         items.add(
           _CheckDisplayItem(
             checkType: c.checkType,
@@ -388,7 +456,16 @@ class _VerificationStatusScreenState
       }
     }
 
-    return items;
+    // Deduplicate any items by title so no check is ever rendered twice
+    final uniqueItems = <_CheckDisplayItem>[];
+    final seenTitles = <String>{};
+    for (final item in items) {
+      if (seenTitles.add(item.title.trim().toLowerCase())) {
+        uniqueItems.add(item);
+      }
+    }
+
+    return uniqueItems;
   }
 
   @override
@@ -428,6 +505,17 @@ class _VerificationStatusScreenState
         elevation: 0,
         surfaceTintColor: Colors.transparent,
         automaticallyImplyLeading: false,
+        leading: Navigator.of(context).canPop()
+            ? IconButton(
+                icon: const Icon(
+                  Icons.arrow_back_ios_new_rounded,
+                  size: 18,
+                  color: AppColors.textNavy,
+                ),
+                tooltip: 'Back',
+                onPressed: () => Navigator.of(context).maybePop(),
+              )
+            : null,
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -583,13 +671,15 @@ class _VerificationStatusScreenState
                       children: [
                         Icon(badgeIcon, size: 14, color: badgeColor),
                         const SizedBox(width: 6),
-                        Text(
-                          badgeText,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: badgeColor,
-                            letterSpacing: 0.5,
+                        Flexible(
+                          child: Text(
+                            badgeText,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: badgeColor,
+                              letterSpacing: 0.5,
+                            ),
                           ),
                         ),
                       ],
@@ -686,7 +776,7 @@ class _VerificationStatusScreenState
                     SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Submissions are checked in the order received. You will receive an SMS text message and app notification once the check is finished.',
+                        'Submissions are checked in the order received. Uploaded does not mean verified. You will receive an SMS text message and app notification once the check is finished.',
                         style: TextStyle(
                           fontSize: 12,
                           color: AppColors.textHeadline,
@@ -948,7 +1038,7 @@ class _VerificationStatusScreenState
 
               Builder(
                 builder: (context) {
-                  if (obState.isLoading || _isRefreshing) {
+                  if ((obState.isLoading || _isRefreshing) && status == null) {
                     return Container(
                       padding: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
@@ -1675,18 +1765,24 @@ class _CheckItemTile extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: chipBg,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                displayLabel,
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.bold,
-                  color: chipColor,
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 116),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: chipBg,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  displayLabel,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: chipColor,
+                  ),
                 ),
               ),
             ),

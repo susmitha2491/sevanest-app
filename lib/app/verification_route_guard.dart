@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:sevanest_worker_app/app/onboarding_flow.dart';
 import 'package:sevanest_worker_app/app/route_names.dart';
+import 'package:sevanest_worker_app/app/router.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
 import 'package:sevanest_worker_app/core/utils/display_formatters.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
@@ -24,11 +26,9 @@ class VerificationRouteGuard extends ConsumerWidget {
     final status = obState.verificationStatus;
     final appStatus = status?.applicationStatus?.toUpperCase();
 
-    // Active for work: applicationStatus == 'ACTIVE'
-    // Backward-compatibility: if applicationStatus is omitted in mock, check status.isVerified
-    final isLiveForWork =
-        appStatus == 'ACTIVE' ||
-        (appStatus == null && (status?.isVerified ?? false));
+    // Active for work: ONLY applicationStatus == 'ACTIVE' grants access.
+    // Fail-closed security rule: missing, null, invalid, or unverified status must never grant access.
+    final isLiveForWork = appStatus == 'ACTIVE';
 
     if (isLiveForWork) {
       return child;
@@ -84,7 +84,15 @@ class VerificationRouteGuard extends ConsumerWidget {
             if (Navigator.of(context).canPop()) {
               Navigator.of(context).pop();
             } else if (isNewOrDraft) {
-              Navigator.of(context).pushReplacementNamed(RouteNames.onboarding);
+              final resumeRoute = AppRouter.resolveSupportedOnboardingRoute(
+                OnboardingFlow.resumeRoute(
+                  obState.draftData,
+                  obState.profile,
+                  remotePhotoUrl: obState.photoUrl,
+                  verificationStatus: obState.verificationStatus,
+                ),
+              );
+              Navigator.of(context).pushReplacementNamed(resumeRoute);
             } else {
               Navigator.of(
                 context,
@@ -220,9 +228,18 @@ class VerificationRouteGuard extends ConsumerWidget {
                     ),
                     onPressed: () {
                       if (isNewOrDraft) {
+                        final resumeRoute =
+                            AppRouter.resolveSupportedOnboardingRoute(
+                              OnboardingFlow.resumeRoute(
+                                obState.draftData,
+                                obState.profile,
+                                remotePhotoUrl: obState.photoUrl,
+                                verificationStatus: obState.verificationStatus,
+                              ),
+                            );
                         Navigator.of(
                           context,
-                        ).pushReplacementNamed(RouteNames.onboarding);
+                        ).pushReplacementNamed(resumeRoute);
                       } else {
                         Navigator.of(
                           context,

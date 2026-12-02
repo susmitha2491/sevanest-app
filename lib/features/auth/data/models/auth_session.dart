@@ -4,12 +4,14 @@ class AuthSession {
     required this.refreshToken,
     this.workerId,
     this.mobile,
+    this.isNewUser = false,
   });
 
   final String accessToken;
   final String refreshToken;
   final String? workerId;
   final String? mobile;
+  final bool isNewUser;
 
   factory AuthSession.fromJson(Map<String, dynamic> json, {String? mobile}) {
     final user = json['user'] as Map<String, dynamic>?;
@@ -21,6 +23,9 @@ class AuthSession {
           json['userId'] as String? ??
           user?['id'] as String?,
       mobile: mobile,
+      isNewUser: (user?['isNewUser'] as bool?) ??
+          (json['isNewUser'] as bool?) ??
+          false,
     );
   }
 
@@ -29,5 +34,6 @@ class AuthSession {
     'refreshToken': refreshToken,
     'workerId': workerId,
     'mobile': mobile,
+    'isNewUser': isNewUser,
   };
 }

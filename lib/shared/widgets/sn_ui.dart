@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
 import 'package:sevanest_worker_app/core/theme/app_theme.dart';
+import 'package:sevanest_worker_app/shared/widgets/responsive_layout.dart';
 
 /// Shared Worker-App primitives, ported from the SevaNest-Worker-App design
 /// system (`src/index.css` primitives and `src/components`).
@@ -50,17 +51,19 @@ class OnboardingProgressBar extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
-              Expanded(
-                child: Text(
-                  kOnboardingStepNames[stepId] ?? '',
-                  style: const TextStyle(
-                    fontFamily: AppTheme.sans,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.navy,
-                  ),
+              Text(
+                kOnboardingStepNames[stepId] ?? '',
+                style: const TextStyle(
+                  fontFamily: AppTheme.sans,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.navy,
                 ),
               ),
               Text(
@@ -121,17 +124,17 @@ class OnboardingHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        SizedBox(
-          height: 48,
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
           child: Stack(
             alignment: Alignment.center,
             children: [
               Align(
                 alignment: Alignment.centerLeft,
-                child: onBack == null
-                    ? const SizedBox(width: 48, height: 48)
-                    : IconButton(
-                        onPressed: onBack,
+                child: (onBack != null || Navigator.of(context).canPop())
+                    ? IconButton(
+                        key: const Key('onboardingHeaderBackButton'),
+                        onPressed: onBack ?? () => Navigator.of(context).maybePop(),
                         tooltip: 'Back',
                         style: IconButton.styleFrom(
                           backgroundColor: AppColors.surfaceSoft,
@@ -141,30 +144,37 @@ class OnboardingHeader extends StatelessWidget {
                           ),
                         ),
                         icon: const Icon(Icons.chevron_left_rounded, size: 26),
-                      ),
+                      )
+                    : const SizedBox(width: 48, height: 48),
               ),
               if (showBrand)
                 IgnorePointer(
-                  child: Image.asset(
-                    'assets/welcome/sevanest-perfect-logo.png',
-                    height: 32,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, _, _) => const Text(
-                      'SevaNest',
-                      style: TextStyle(
-                        fontFamily: AppTheme.serif,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.navy,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 52),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxHeight: 34,
+                        maxWidth: 180,
+                      ),
+                      child: Image.asset(
+                        'assets/welcome/sevanest-perfect-logo.png',
+                        height: 32,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => const Text(
+                          'SevaNest',
+                          style: TextStyle(
+                            fontFamily: AppTheme.serif,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.navy,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
               if (rightContent != null)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: rightContent!,
-                ),
+                Align(alignment: Alignment.centerRight, child: rightContent!),
             ],
           ),
         ),
@@ -176,7 +186,6 @@ class OnboardingHeader extends StatelessWidget {
     );
   }
 }
-
 
 /// Full onboarding scaffold with a sticky bottom action area.
 class OnboardingShell extends StatelessWidget {
@@ -203,104 +212,132 @@ class OnboardingShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final horizontalPad = ResponsiveLayout.horizontalPadding(context);
     final scaffold = Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-              child: OnboardingHeader(
-                stepId: stepId,
-                onBack: onBack,
-                showBrand: showBrand,
+            ResponsiveContentContainer(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPad,
+                  8,
+                  horizontalPad,
+                  0,
+                ),
+                child: OnboardingHeader(
+                  stepId: stepId,
+                  onBack: onBack,
+                  showBrand: showBrand,
+                ),
               ),
             ),
             Expanded(
               child: scrollable
                   ? SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (title != null)
-                            Text(
-                              title!,
-                              style: const TextStyle(
-                                fontFamily: AppTheme.sans,
-                                fontSize: 29,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.navy,
-                                height: 1.12,
-                                letterSpacing: -0.5,
+                      padding: EdgeInsets.fromLTRB(
+                        horizontalPad,
+                        20,
+                        horizontalPad,
+                        24,
+                      ),
+                      child: ResponsiveContentContainer(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (title != null)
+                              Text(
+                                title!,
+                                style: const TextStyle(
+                                  fontFamily: AppTheme.sans,
+                                  fontSize: 29,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.navy,
+                                  height: 1.12,
+                                  letterSpacing: -0.5,
+                                ),
                               ),
-                            ),
-                          if (subtitle != null) ...[
-                            const SizedBox(height: 8),
-                            Text(
-                              subtitle!,
-                              style: const TextStyle(
-                                fontFamily: AppTheme.sans,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w500,
-                                color: AppColors.textSecondary,
-                                height: 1.45,
+                            if (subtitle != null) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                subtitle!,
+                                style: const TextStyle(
+                                  fontFamily: AppTheme.sans,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.textSecondary,
+                                  height: 1.45,
+                                ),
                               ),
-                            ),
+                            ],
+                            if (title != null || subtitle != null)
+                              const SizedBox(height: 22),
+                            body,
                           ],
-                          if (title != null || subtitle != null)
-                            const SizedBox(height: 22),
-                          body,
-                        ],
+                        ),
                       ),
                     )
                   : Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (title != null)
-                            Text(
-                              title!,
-                              style: const TextStyle(
-                                fontFamily: AppTheme.sans,
-                                fontSize: 29,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.navy,
-                                height: 1.12,
-                                letterSpacing: -0.5,
+                      padding: EdgeInsets.fromLTRB(
+                        horizontalPad,
+                        20,
+                        horizontalPad,
+                        24,
+                      ),
+                      child: ResponsiveContentContainer(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (title != null)
+                              Text(
+                                title!,
+                                style: const TextStyle(
+                                  fontFamily: AppTheme.sans,
+                                  fontSize: 29,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.navy,
+                                  height: 1.12,
+                                  letterSpacing: -0.5,
+                                ),
                               ),
-                            ),
-                          if (subtitle != null) ...[
-                            const SizedBox(height: 8),
-                            Text(
-                              subtitle!,
-                              style: const TextStyle(
-                                fontFamily: AppTheme.sans,
-                                fontSize: 14,
-                                color: AppColors.textSecondary,
-                                height: 1.45,
+                            if (subtitle != null) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                subtitle!,
+                                style: const TextStyle(
+                                  fontFamily: AppTheme.sans,
+                                  fontSize: 14,
+                                  color: AppColors.textSecondary,
+                                  height: 1.45,
+                                ),
                               ),
-                            ),
+                            ],
+                            if (title != null || subtitle != null)
+                              const SizedBox(height: 18),
+                            Expanded(child: body),
                           ],
-                          if (title != null || subtitle != null)
-                            const SizedBox(height: 18),
-                          Expanded(child: body),
-                        ],
+                        ),
                       ),
                     ),
             ),
             if (footer != null)
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPad,
+                  12,
+                  horizontalPad,
+                  16,
+                ),
                 decoration: const BoxDecoration(
                   color: Colors.white,
-                  border: Border(
-                    top: BorderSide(color: AppColors.borderLight),
-                  ),
+                  border: Border(top: BorderSide(color: AppColors.borderLight)),
                 ),
-                child: SafeArea(top: false, child: footer!),
+                child: SafeArea(
+                  top: false,
+                  child: ResponsiveContentContainer(child: footer!),
+                ),
               ),
           ],
         ),
@@ -343,9 +380,8 @@ class SnPrimaryButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final canPress = enabled && !isLoading;
-    return SizedBox(
-      width: double.infinity,
-      height: 54,
+    return ResponsiveButtonBox(
+      minHeight: 54,
       child: ElevatedButton(
         onPressed: canPress ? onPressed : null,
         style: ElevatedButton.styleFrom(
@@ -353,6 +389,7 @@ class SnPrimaryButton extends StatelessWidget {
           foregroundColor: Colors.white,
           disabledBackgroundColor: AppColors.borderLight,
           disabledForegroundColor: AppColors.textMuted,
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),
@@ -368,13 +405,17 @@ class SnPrimaryButton extends StatelessWidget {
               )
             : Row(
                 mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    label,
-                    style: const TextStyle(
-                      fontFamily: AppTheme.sans,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
+                  Flexible(
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.sans,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
