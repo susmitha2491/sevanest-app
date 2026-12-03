@@ -92,7 +92,7 @@ class _WalletHomeScreenState extends ConsumerState<WalletHomeScreen> {
             color: Color(0xFF1B3354),
             size: 20,
           ),
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => Navigator.of(context).maybePop(),
         ),
         title: const Text(
           'Wallet & Earnings',

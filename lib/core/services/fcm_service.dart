@@ -246,6 +246,15 @@ void navigateToTargetScreen(String? routeType, String? routeId) {
       break;
 
     case 'VERIFICATION':
+    case 'VERIFICATION_REJECTED':
+    case 'VERIFICATION_APPROVED':
+    case 'REVERIFICATION':
+    case 'REVERIFICATION_REQUESTED':
+    case 'REVERIFY':
+    case 'RECHECK_DUE':
+    case 'CHECK_REOPENED':
+    case 'RESUBMISSION_REQUIRED':
+    case 'ACTION_REQUIRED':
     case 'WORKER_VERIFIED':
       AppRouter.navigatorKey.currentState?.pushNamed(
         RouteNames.verificationStatus,
@@ -1071,8 +1080,21 @@ class FcmService {
       case 'ATTENDANCE':
         return RouteNames.attendance;
       case 'VERIFICATION':
+      case 'VERIFICATION_REJECTED':
+      case 'VERIFICATION_APPROVED':
+      case 'REVERIFICATION':
+      case 'REVERIFICATION_REQUESTED':
+      case 'REVERIFY':
+      case 'RECHECK_DUE':
+      case 'CHECK_REOPENED':
+      case 'RESUBMISSION_REQUIRED':
+      case 'ACTION_REQUIRED':
       case 'WORKER_VERIFIED':
         return RouteNames.verificationStatus;
+      case 'DOCUMENT_REJECTED':
+      case 'DOCUMENTS':
+      case 'KYC':
+        return RouteNames.documents;
       case 'WORKER_ACTIVATED':
         return RouteNames.jobs;
       case 'PAYMENT':

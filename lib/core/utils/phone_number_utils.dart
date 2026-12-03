@@ -70,15 +70,39 @@ abstract final class PhoneNumberUtils {
       return 'Please select at least one standard service category. Custom services will be reviewed by our team.';
     }
 
+    // Extract structured backend validation messages cleanly:
+    // e.g. "Request validation failed: [{field: check, messages: [The check cannot be submitted yet]}]"
+    final bracketMsgsMatch =
+        RegExp(r'messages:\s*\[([^\]]+)\]').firstMatch(text);
+    if (bracketMsgsMatch != null) {
+      final extracted = bracketMsgsMatch.group(1)?.trim();
+      if (extracted != null &&
+          extracted.isNotEmpty &&
+          !extracted.contains('{') &&
+          !extracted.contains('field:')) {
+        return extracted;
+      }
+    }
+
     // Check for Failure(message: ...) or Exception strings
     if (text.contains('Failure(')) {
-      final match = RegExp(r'message:\s*([^,)]+)').firstMatch(text);
-      if (match != null) {
-        final inner = match.group(1)?.trim();
-        if (inner != null && inner.isNotEmpty && !inner.startsWith('{')) {
+      final withoutCode = text.replaceFirst(
+        RegExp(r',\s*code:\s*[^,)]*(?:,\s*statusCode:\s*[^,)]*)?(?:,\s*fieldErrors:\s*\{[^}]*\})?\)\s*$'),
+        '',
+      );
+      final msgStart = withoutCode.indexOf('message:');
+      if (msgStart != -1) {
+        final inner = withoutCode.substring(msgStart + 8).trim();
+        if (inner.isNotEmpty &&
+            !inner.startsWith('{') &&
+            !inner.contains('[{field:')) {
           return inner;
         }
       }
+      return defaultMessage;
+    }
+
+    if (text.contains('[{field:') || text.contains('Request validation failed:')) {
       return defaultMessage;
     }
 

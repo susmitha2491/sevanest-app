@@ -10,6 +10,7 @@ import 'package:sevanest_worker_app/features/onboarding/data/models/worker_profi
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
 import 'package:sevanest_worker_app/features/verification/data/models/verification_status_model.dart';
 import 'package:sevanest_worker_app/features/verification/presentation/screens/resubmit_document_screen.dart';
+import 'package:sevanest_worker_app/features/verification/presentation/widgets/document_preview_helper.dart';
 
 class VerificationStatusScreen extends ConsumerStatefulWidget {
   const VerificationStatusScreen({super.key});
@@ -156,7 +157,12 @@ class _VerificationStatusScreenState
       return defaultSubtitle ?? 'Not submitted. Tap to upload document.';
     }
     final norm = chk.status.toUpperCase();
-    if (norm == 'APPROVED' || norm == 'VERIFIED') {
+    final latestDoc = chk.latestDocument;
+    final docFileName = latestDoc?.fileName?.trim();
+    final docSuffix = (docFileName != null && docFileName.isNotEmpty)
+        ? ' • $docFileName'
+        : '';
+    if (chk.isApproved) {
       final docNum = chk.maskedDocumentNumber;
       final exp = chk.documentExpiresOn;
       final parts = <String>[];
@@ -167,12 +173,10 @@ class _VerificationStatusScreenState
         parts.add('Exp: $exp');
       }
       if (parts.isNotEmpty) {
-        return 'Verified by operations (${parts.join(' • ')})';
+        return 'Verified by operations (${parts.join(' • ')})$docSuffix';
       }
-      return 'Verified by SevaNest operations';
-    } else if (norm == 'REJECTED' ||
-        norm == 'ACTION_REQUIRED' ||
-        norm == 'FAILED') {
+      return 'Verified by SevaNest operations$docSuffix';
+    } else if (chk.isRejected) {
       final rem = chk.effectiveRemark.trim();
       final termSuffix = chk.terminal ? ' (Disqualified — Final Decision)' : '';
       if (rem.isNotEmpty) {
@@ -181,14 +185,20 @@ class _VerificationStatusScreenState
       return chk.terminal
           ? 'Check permanently disqualified by operations.$termSuffix'
           : 'Needs correction. Tap to view remarks and resubmit.';
+    } else if (chk.isReverificationRequested) {
+      final rem = chk.effectiveRemark.trim();
+      if (rem.isNotEmpty) {
+        return rem;
+      }
+      return norm == 'RECHECK_DUE'
+          ? 'Periodic re-verification due. Tap to update.'
+          : 'Re-verification requested. Tap to upload updated document.';
     } else if (norm == 'NOT_SUBMITTED') {
       return 'Not submitted. Tap to upload document.';
     } else if (norm == 'SUBMITTED') {
-      return 'Submitted — Pending admin review';
+      return 'Submitted — Pending admin review$docSuffix';
     } else if (norm == 'IN_REVIEW' || norm == 'PENDING') {
-      return 'Under Review by SevaNest operations';
-    } else if (norm == 'RECHECK_DUE') {
-      return 'Periodic re-verification due. Tap to update.';
+      return 'Under Review by SevaNest operations$docSuffix';
     } else {
       return defaultSubtitle ?? 'Status unavailable';
     }
@@ -231,6 +241,7 @@ class _VerificationStatusScreenState
           rejectionCode: otpCheck.rejectionCode,
           isTerminal: otpCheck.terminal,
           canResubmit: otpCheck.isActionable,
+          latestDocument: otpCheck.latestDocument,
         ),
       );
     } else {
@@ -263,6 +274,7 @@ class _VerificationStatusScreenState
           rejectionCode: idCheck.rejectionCode,
           isTerminal: idCheck.terminal,
           canResubmit: idCheck.isActionable,
+          latestDocument: idCheck.latestDocument,
         ),
       );
     } else {
@@ -291,6 +303,7 @@ class _VerificationStatusScreenState
           rejectionCode: addrCheck.rejectionCode,
           isTerminal: addrCheck.terminal,
           canResubmit: addrCheck.isActionable,
+          latestDocument: addrCheck.latestDocument,
         ),
       );
     } else {
@@ -327,6 +340,7 @@ class _VerificationStatusScreenState
           rejectionCode: crimCheck.rejectionCode,
           isTerminal: crimCheck.terminal,
           canResubmit: crimCheck.isActionable,
+          latestDocument: crimCheck.latestDocument,
         ),
       );
     } else {
@@ -363,6 +377,7 @@ class _VerificationStatusScreenState
           rejectionCode: skillCheck.rejectionCode,
           isTerminal: skillCheck.terminal,
           canResubmit: skillCheck.isActionable,
+          latestDocument: skillCheck.latestDocument,
         ),
       );
     } else {
@@ -413,6 +428,7 @@ class _VerificationStatusScreenState
           rejectionCode: refCheck.rejectionCode,
           isTerminal: refCheck.terminal,
           canResubmit: refCheck.isActionable,
+          latestDocument: refCheck.latestDocument,
         ),
       );
     } else {
@@ -451,6 +467,7 @@ class _VerificationStatusScreenState
             rejectionCode: c.rejectionCode,
             isTerminal: c.terminal,
             canResubmit: c.isActionable,
+            latestDocument: c.latestDocument,
           ),
         );
       }
@@ -505,17 +522,27 @@ class _VerificationStatusScreenState
         elevation: 0,
         surfaceTintColor: Colors.transparent,
         automaticallyImplyLeading: false,
-        leading: Navigator.of(context).canPop()
-            ? IconButton(
-                icon: const Icon(
-                  Icons.arrow_back_ios_new_rounded,
-                  size: 18,
-                  color: AppColors.textNavy,
-                ),
-                tooltip: 'Back',
-                onPressed: () => Navigator.of(context).maybePop(),
-              )
-            : null,
+        leading: IconButton(
+          icon: const Icon(
+            Icons.arrow_back_ios_new_rounded,
+            size: 18,
+            color: AppColors.textNavy,
+          ),
+          tooltip: 'Back',
+          onPressed: () {
+            if (Navigator.of(context).canPop()) {
+              Navigator.of(context).maybePop();
+            } else if (isLive) {
+              Navigator.of(
+                context,
+              ).pushNamedAndRemoveUntil(RouteNames.home, (r) => false);
+            } else {
+              Navigator.of(
+                context,
+              ).pushReplacementNamed(RouteNames.kycSuccess);
+            }
+          },
+        ),
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -605,9 +632,7 @@ class _VerificationStatusScreenState
                 builder: (context) {
                   final anyRejected =
                       status?.checks.any(
-                        (c) =>
-                            c.status == 'REJECTED' ||
-                            c.status == 'ACTION_REQUIRED',
+                        (c) => c.isRejected || c.isReverificationRequested,
                       ) ??
                       false;
                   final isActionNeeded = isActionRequired || anyRejected;
@@ -694,9 +719,7 @@ class _VerificationStatusScreenState
                 builder: (context) {
                   final anyRejected =
                       status?.checks.any(
-                        (c) =>
-                            c.status == 'REJECTED' ||
-                            c.status == 'ACTION_REQUIRED',
+                        (c) => c.isRejected || c.isReverificationRequested,
                       ) ??
                       false;
                   final isActionNeeded = isActionRequired || anyRejected;
@@ -1068,11 +1091,19 @@ class _VerificationStatusScreenState
                           status: item.status,
                           isTerminal: item.isTerminal,
                           isNeutralUnavailable: item.isNeutralUnavailable,
+                          onViewDocument: (item.latestDocument?.fileUrl != null &&
+                                  item.latestDocument!.fileUrl!.trim().isNotEmpty)
+                              ? () => DocumentPreviewHelper.openPreview(
+                                    context,
+                                    title: item.title,
+                                    doc: item.latestDocument!,
+                                  )
+                              : null,
                           onTap: item.canResubmit
-                              ? () {
+                              ? () async {
                                   if (item.checkType == 'SKILL_CERTIFICATE' &&
                                       item.status == 'PENDING_BACKEND') {
-                                    showDialog(
+                                    await showDialog(
                                       context: context,
                                       builder: (ctx) => AlertDialog(
                                         title: const Row(
@@ -1104,7 +1135,7 @@ class _VerificationStatusScreenState
                                       ),
                                     );
                                   } else {
-                                    Navigator.push(
+                                    await Navigator.push(
                                       context,
                                       MaterialPageRoute(
                                         builder: (_) => ResubmitDocumentScreen(
@@ -1116,6 +1147,13 @@ class _VerificationStatusScreenState
                                         ),
                                       ),
                                     );
+                                    if (mounted) {
+                                      await ref
+                                          .read(
+                                            onboardingStateProvider.notifier,
+                                          )
+                                          .loadInitialProgress(silent: true);
+                                    }
                                   }
                                 }
                               : null,
@@ -1133,13 +1171,12 @@ class _VerificationStatusScreenState
                   final checks = status?.checks ?? [];
                   final hasChecks = checks.isNotEmpty;
                   final allApproved =
-                      hasChecks && checks.every((c) => c.status == 'APPROVED');
+                      hasChecks && checks.every((c) => c.isApproved);
                   final anyRejected = checks.any(
-                    (c) =>
-                        c.status == 'REJECTED' || c.status == 'ACTION_REQUIRED',
+                    (c) => c.isRejected || c.isReverificationRequested,
                   );
                   final anyNotSubmitted = checks.any(
-                    (c) => c.status == 'NOT_SUBMITTED',
+                    (c) => c.status.toUpperCase() == 'NOT_SUBMITTED',
                   );
 
                   final step1Done =
@@ -1272,14 +1309,12 @@ class _VerificationStatusScreenState
                   builder: (context) {
                     final anyRejected =
                         status?.checks.any(
-                          (c) =>
-                              c.status == 'REJECTED' ||
-                              c.status == 'ACTION_REQUIRED',
+                          (c) => c.isRejected || c.isReverificationRequested,
                         ) ??
                         false;
                     final anyNotSubmitted =
                         status?.checks.any(
-                          (c) => c.status == 'NOT_SUBMITTED',
+                          (c) => c.status.toUpperCase() == 'NOT_SUBMITTED',
                         ) ??
                         false;
                     final isActionNeeded = isActionRequired || anyRejected;
@@ -1288,8 +1323,8 @@ class _VerificationStatusScreenState
                         (status?.checks
                                 .where(
                                   (c) =>
-                                      c.status == 'REJECTED' ||
-                                      c.status == 'ACTION_REQUIRED',
+                                      c.isRejected ||
+                                      c.isReverificationRequested,
                                 )
                                 .every((c) => c.terminal) ??
                             false);
@@ -1613,6 +1648,7 @@ class _CheckDisplayItem {
   final bool isTerminal;
   final bool canResubmit;
   final bool isNeutralUnavailable;
+  final DocumentViewModel? latestDocument;
 
   const _CheckDisplayItem({
     required this.checkType,
@@ -1624,6 +1660,7 @@ class _CheckDisplayItem {
     this.isTerminal = false,
     this.canResubmit = false,
     this.isNeutralUnavailable = false,
+    this.latestDocument,
   });
 }
 
@@ -1635,6 +1672,7 @@ class _CheckItemTile extends StatelessWidget {
     this.isTerminal = false,
     this.isNeutralUnavailable = false,
     this.onTap,
+    this.onViewDocument,
   });
 
   final String title;
@@ -1643,6 +1681,7 @@ class _CheckItemTile extends StatelessWidget {
   final bool isTerminal;
   final bool isNeutralUnavailable;
   final VoidCallback? onTap;
+  final VoidCallback? onViewDocument;
 
   @override
   Widget build(BuildContext context) {
@@ -1655,7 +1694,13 @@ class _CheckItemTile extends StatelessWidget {
     final isSubmitted = normalized == 'SUBMITTED';
     final isPending = normalized == 'PENDING';
     final isUnderReview = normalized == 'IN_REVIEW';
-    final isRecheck = normalized == 'RECHECK_DUE';
+    final isRecheck =
+        normalized == 'RECHECK_DUE' ||
+        normalized == 'REVERIFICATION_REQUESTED' ||
+        normalized == 'RESUBMISSION_REQUIRED' ||
+        normalized == 'CHANGES_REQUESTED' ||
+        normalized == 'CORRECTION_REQUIRED' ||
+        normalized == 'REOPENED';
     final isPendingBackend =
         normalized == 'PENDING_BACKEND' || isNeutralUnavailable;
 
@@ -1786,6 +1831,19 @@ class _CheckItemTile extends StatelessWidget {
                 ),
               ),
             ),
+            if (onViewDocument != null) ...[
+              const SizedBox(width: 4),
+              IconButton(
+                icon: const Icon(
+                  Icons.visibility_outlined,
+                  size: 18,
+                  color: AppColors.primary,
+                ),
+                tooltip: 'View Document',
+                visualDensity: VisualDensity.compact,
+                onPressed: onViewDocument,
+              ),
+            ],
             if (onTap != null && !isDone && !isTerminal) ...[
               const SizedBox(width: 6),
               const Icon(

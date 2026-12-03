@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/core/utils/charge_basis.dart';
+import 'package:sevanest_worker_app/core/utils/phone_number_utils.dart';
 import 'package:sevanest_worker_app/features/work_profile/data/models/work_profile_model.dart';
 import 'package:sevanest_worker_app/features/work_profile/data/repositories/work_profile_repository_impl.dart';
 
@@ -145,6 +146,7 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
     final repository = ref.read(workProfileRepositoryProvider);
     try {
       await repository.updateRoles(categoryIds);
+      if (!ref.mounted) return false;
       state = state.copyWith(
         isSaving: false,
         profile: state.profile.copyWith(
@@ -155,9 +157,13 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
       );
       return true;
     } catch (e) {
+      if (!ref.mounted) return false;
       state = state.copyWith(
         isSaving: false,
-        errorMessage: 'Failed to update roles: $e',
+        errorMessage: PhoneNumberUtils.sanitizeErrorMessage(
+          e.toString(),
+          defaultMessage: 'Failed to update roles. Please try again.',
+        ),
       );
       return false;
     }
@@ -187,6 +193,7 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
         areaIds: areaIds,
         timeWindows: timeWindows,
       );
+      if (!ref.mounted) return false;
       state = state.copyWith(
         isSaving: false,
         profile: state.profile.copyWith(
@@ -199,9 +206,13 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
       );
       return true;
     } catch (e) {
+      if (!ref.mounted) return false;
       state = state.copyWith(
         isSaving: false,
-        errorMessage: 'Failed to update preferences: $e',
+        errorMessage: PhoneNumberUtils.sanitizeErrorMessage(
+          e.toString(),
+          defaultMessage: 'Failed to update preferences. Please try again.',
+        ),
       );
       return false;
     }
@@ -229,6 +240,7 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
         languages: languages,
         expectedSalary: expectedSalary,
       );
+      if (!ref.mounted) return false;
       final updatedProfile = state.profile.copyWith(
         experienceYears: experienceYears,
         languages: languages,
@@ -245,9 +257,13 @@ class WorkProfileNotifier extends Notifier<WorkProfileState> {
       );
       return true;
     } catch (e) {
+      if (!ref.mounted) return false;
       state = state.copyWith(
         isSaving: false,
-        errorMessage: 'Failed to update profile details: $e',
+        errorMessage: PhoneNumberUtils.sanitizeErrorMessage(
+          e.toString(),
+          defaultMessage: 'Failed to update languages & salary. Please try again.',
+        ),
       );
       return false;
     }

@@ -113,8 +113,14 @@ class NotificationItemModel {
     final upperEvent = eventType?.toUpperCase() ?? 'SYSTEM';
 
     if (resolvedRoute == null) {
-      if (upperEvent.contains('VERIF')) {
+      if (upperEvent.contains('VERIF') ||
+          upperEvent.contains('RECHECK') ||
+          upperEvent.contains('RESUBMIT') ||
+          upperEvent.contains('ACTION_REQUIRED') ||
+          upperEvent.contains('CHECK_REOPEN')) {
         resolvedRoute = RouteNames.verificationStatus;
+      } else if (upperEvent.contains('DOC')) {
+        resolvedRoute = RouteNames.documents;
       } else if (upperEvent.contains('ACTIVAT')) {
         resolvedRoute = RouteNames.jobs;
       } else if (upperEvent.contains('BOOKING') || upperEvent.contains('JOB')) {

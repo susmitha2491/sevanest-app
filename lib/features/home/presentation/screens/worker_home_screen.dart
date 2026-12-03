@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
 import 'package:sevanest_worker_app/features/active_work/presentation/screens/my_work_screen.dart';
@@ -20,7 +21,9 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
   static const double _floatingBarClearance = 80.0;
 
   late int _currentIndex;
+  late final List<int> _tabHistory;
   late final List<Widget> _screens;
+  DateTime? _lastBackPressedAt;
 
   int _clampTabIndex(int index) => index.clamp(0, _tabCount - 1);
 
@@ -28,6 +31,7 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
   void initState() {
     super.initState();
     _currentIndex = _clampTabIndex(widget.initialTabIndex);
+    _tabHistory = <int>[_currentIndex];
     _screens = <Widget>[
       const JobsOpportunityListScreen(),
       MyWorkScreen(onNavigateToJobs: () => _onTabSelected(0)),
@@ -44,6 +48,9 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
       if (clamped != _currentIndex) {
         setState(() {
           _currentIndex = clamped;
+          if (_tabHistory.isEmpty || _tabHistory.last != clamped) {
+            _tabHistory.add(clamped);
+          }
         });
       }
     }
@@ -54,19 +61,59 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
     if (_currentIndex != clamped) {
       setState(() {
         _currentIndex = clamped;
+        _tabHistory.remove(clamped);
+        _tabHistory.add(clamped);
       });
     }
+  }
+
+  void _handleRootBackNavigation() {
+    if (_tabHistory.length > 1) {
+      setState(() {
+        _tabHistory.removeLast();
+        _currentIndex = _tabHistory.last;
+      });
+      return;
+    }
+    if (_currentIndex != 0) {
+      setState(() {
+        _currentIndex = 0;
+        _tabHistory
+          ..clear()
+          ..add(0);
+      });
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastBackPressedAt != null &&
+        now.difference(_lastBackPressedAt!) < const Duration(seconds: 2)) {
+      SystemNavigator.pop();
+      return;
+    }
+    _lastBackPressedAt = now;
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Press back again to exit SevaNest.'),
+          duration: Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   @override
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
+    final canPopRoute = Navigator.of(context).canPop();
 
     return PopScope(
-      canPop: _currentIndex == 0 || Navigator.of(context).canPop(),
+      canPop: canPopRoute,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _currentIndex != 0) {
-          _onTabSelected(0);
+        if (!didPop) {
+          _handleRootBackNavigation();
         }
       },
       child: Scaffold(

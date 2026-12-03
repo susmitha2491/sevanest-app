@@ -38,6 +38,11 @@ class VerificationStatusModel {
   bool get isActive => applicationStatus?.toUpperCase() == 'ACTIVE';
   bool get isActionRequired =>
       applicationStatus?.toUpperCase() == 'ACTION_REQUIRED';
+  bool get hasActionableReverification =>
+      isActionRequired ||
+      checks.any(
+        (c) => !c.terminal && (c.isRejected || c.isReverificationRequested),
+      );
   bool get isRejectedOverall => applicationStatus?.toUpperCase() == 'REJECTED';
   bool get isUnderReview => applicationStatus?.toUpperCase() == 'UNDER_REVIEW';
   bool get isInProgress => level.toUpperCase() == 'IN_PROGRESS';
@@ -62,6 +67,7 @@ class VerificationStatusModel {
 
 class CheckViewModel {
   const CheckViewModel({
+    this.id,
     required this.checkType,
     required this.status,
     required this.required,
@@ -74,9 +80,10 @@ class CheckViewModel {
     this.documents = const [],
   });
 
+  final String? id;
   final String checkType;
   final String
-  status; // 'NOT_SUBMITTED', 'SUBMITTED', 'IN_REVIEW', 'APPROVED', 'REJECTED', 'ACTION_REQUIRED', 'RECHECK_DUE'
+  status; // 'NOT_SUBMITTED', 'SUBMITTED', 'IN_REVIEW', 'APPROVED', 'REJECTED', 'ACTION_REQUIRED', 'RECHECK_DUE', 'REVERIFICATION_REQUESTED', 'RESUBMISSION_REQUIRED', 'CHANGES_REQUESTED'
   final bool required;
   final dynamic remarks;
   final String? rejectionCode;
@@ -86,22 +93,74 @@ class CheckViewModel {
   final String? documentExpiresOn;
   final List<DocumentViewModel> documents;
 
-  bool get isApproved => status.toUpperCase() == 'APPROVED';
-  bool get isRejected =>
-      status.toUpperCase() == 'REJECTED' ||
-      status.toUpperCase() == 'ACTION_REQUIRED' ||
-      status.toUpperCase() == 'FAILED';
-  bool get isPendingReview =>
-      status.toUpperCase() == 'SUBMITTED' ||
-      status.toUpperCase() == 'IN_REVIEW' ||
-      status.toUpperCase() == 'PENDING';
-  bool get isRecheckDue => status.toUpperCase() == 'RECHECK_DUE';
+  static const Set<String> _reverificationStatuses = {
+    'RECHECK_DUE',
+    'REVERIFICATION_REQUESTED',
+    'RESUBMISSION_REQUIRED',
+    'CHANGES_REQUESTED',
+    'CORRECTION_REQUIRED',
+    'REOPENED',
+  };
+
+  bool get isApproved {
+    final s = status.toUpperCase();
+    return s == 'APPROVED' || s == 'VERIFIED';
+  }
+
+  bool get isRejected {
+    final s = status.toUpperCase();
+    return s == 'REJECTED' || s == 'ACTION_REQUIRED' || s == 'FAILED';
+  }
+
+  bool get isReverificationRequested =>
+      _reverificationStatuses.contains(status.toUpperCase());
+
+  bool get isPendingReview {
+    final s = status.toUpperCase();
+    return s == 'SUBMITTED' || s == 'IN_REVIEW' || s == 'PENDING';
+  }
+
+  bool get isRecheckDue => isReverificationRequested;
   bool get isNotSubmitted => status.toUpperCase() == 'NOT_SUBMITTED';
   bool get isActionable =>
-      (isRejected || isRecheckDue || isNotSubmitted) && !terminal;
-  String get effectiveRemark =>
-      rejectionMessage ??
-      (remarks is String ? remarks as String : remarks?.toString() ?? '');
+      (isRejected || isReverificationRequested || isNotSubmitted) && !terminal;
+
+  String get effectiveRemark {
+    if (rejectionMessage != null && rejectionMessage!.trim().isNotEmpty) {
+      return rejectionMessage!.trim();
+    }
+    if (remarks is String) {
+      return (remarks as String).trim();
+    }
+    if (remarks is Map) {
+      final map = remarks as Map;
+      final val =
+          map['reason'] ?? map['message'] ?? map['note'] ?? map['remark'];
+      if (val != null) return val.toString().trim();
+    }
+    return remarks?.toString().trim() ?? '';
+  }
+
+  /// Returns the latest active/uploaded document when multiple versions exist.
+  DocumentViewModel? get latestDocument {
+    if (documents.isEmpty) return null;
+    final candidates = documents.where((d) => !d.isSuperseded).toList();
+    final pool = candidates.isNotEmpty ? candidates : documents;
+    final uploaded = pool.where((d) => d.isUploadedOrSubmitted).toList();
+    final selectedPool = uploaded.isNotEmpty ? uploaded : pool;
+    final sorted = List<DocumentViewModel>.from(selectedPool);
+    sorted.sort((a, b) {
+      final aDate = a.createdAt;
+      final bDate = b.createdAt;
+      if (aDate != null && bDate != null) {
+        return aDate.compareTo(bDate);
+      }
+      if (aDate != null) return 1;
+      if (bDate != null) return -1;
+      return 0;
+    });
+    return sorted.lastOrNull;
+  }
 
   String get displayCheckType {
     switch (checkType.toUpperCase()) {
@@ -125,18 +184,23 @@ class CheckViewModel {
   }
 
   String get displayStatus {
-    switch (status.toUpperCase()) {
+    final s = status.toUpperCase();
+    if (_reverificationStatuses.contains(s)) {
+      return s == 'RECHECK_DUE' ? 'Re-check Due' : 'Re-verification Requested';
+    }
+    switch (s) {
       case 'APPROVED':
+      case 'VERIFIED':
         return 'Approved';
       case 'SUBMITTED':
         return 'Submitted';
       case 'IN_REVIEW':
+      case 'PENDING':
         return 'In Review';
       case 'REJECTED':
       case 'ACTION_REQUIRED':
+      case 'FAILED':
         return terminal ? 'Disqualified' : 'Needs Correction';
-      case 'RECHECK_DUE':
-        return 'Re-check Due';
       case 'NOT_SUBMITTED':
       default:
         return 'Not Submitted';
@@ -144,20 +208,32 @@ class CheckViewModel {
   }
 
   factory CheckViewModel.fromJson(Map<String, dynamic> json) {
+    final rawDocs =
+        (json['documents'] ?? json['docs'] ?? json['files']) as List<dynamic>?;
     return CheckViewModel(
+      id: (json['id'] ?? json['checkId'])?.toString(),
       checkType: (json['checkType'] ?? '') as String,
       status: (json['status'] ?? 'NOT_SUBMITTED') as String,
       required: json['required'] as bool? ?? false,
-      remarks: json['remarks'],
+      remarks:
+          json['remarks'] ??
+          json['reviewerRemarks'] ??
+          json['reason'] ??
+          json['instructions'],
       rejectionCode: json['rejectionCode'] as String?,
-      rejectionMessage: json['rejectionMessage'] as String?,
+      rejectionMessage:
+          (json['rejectionMessage'] ?? json['rejectionReason']) as String?,
       terminal: json['terminal'] as bool? ?? false,
       maskedDocumentNumber: json['maskedDocumentNumber'] as String?,
-      documentExpiresOn: json['documentExpiresOn'] as String?,
+      documentExpiresOn:
+          (json['documentExpiresOn'] ?? json['expiresAt']) as String?,
       documents:
-          (json['documents'] as List<dynamic>?)
-              ?.map(
-                (e) => DocumentViewModel.fromJson(e as Map<String, dynamic>),
+          rawDocs
+              ?.whereType<Map>()
+              .map(
+                (e) => DocumentViewModel.fromJson(
+                  Map<String, dynamic>.from(e),
+                ),
               )
               .toList() ??
           [],
@@ -172,6 +248,10 @@ class DocumentViewModel {
     this.contentType,
     this.sizeBytes,
     this.submitted = false,
+    this.fileName,
+    this.fileUrl,
+    this.documentType,
+    this.createdAt,
   });
 
   final String id;
@@ -179,14 +259,51 @@ class DocumentViewModel {
   final String? contentType;
   final int? sizeBytes;
   final bool submitted;
+  final String? fileName;
+  final String? fileUrl;
+  final String? documentType;
+  final DateTime? createdAt;
+
+  bool get isSuperseded {
+    final s = status.toUpperCase();
+    return s == 'SUPERSEDED' || s == 'REPLACED' || s == 'ARCHIVED' || s == 'DELETED';
+  }
+
+  bool get isUploadedOrSubmitted {
+    final s = status.toUpperCase();
+    return s == 'UPLOADED' ||
+        s == 'READY' ||
+        s == 'SUBMITTED' ||
+        s == 'VERIFIED' ||
+        s == 'APPROVED' ||
+        submitted;
+  }
 
   factory DocumentViewModel.fromJson(Map<String, dynamic> json) {
+    final rawCreated =
+        json['uploadedAt'] ?? json['submittedAt'] ?? json['createdAt'];
     return DocumentViewModel(
-      id: (json['id'] ?? '') as String,
-      status: (json['status'] ?? '') as String,
-      contentType: json['contentType'] as String?,
-      sizeBytes: json['sizeBytes'] as int?,
+      id: (json['id'] ?? json['documentId'] ?? '').toString(),
+      status: (json['status'] ?? '').toString(),
+      contentType: json['contentType']?.toString(),
+      sizeBytes: json['sizeBytes'] is int
+          ? json['sizeBytes'] as int
+          : int.tryParse(json['sizeBytes']?.toString() ?? ''),
       submitted: json['submitted'] as bool? ?? false,
+      fileName:
+          (json['fileName'] ??
+                  json['filename'] ??
+                  json['originalFileName'] ??
+                  json['name'])
+              ?.toString(),
+      fileUrl:
+          (json['fileUrl'] ??
+                  json['url'] ??
+                  json['downloadUrl'] ??
+                  json['viewUrl'])
+              ?.toString(),
+      documentType: (json['documentType'] ?? json['type'])?.toString(),
+      createdAt: rawCreated != null ? DateTime.tryParse(rawCreated.toString()) : null,
     );
   }
 }

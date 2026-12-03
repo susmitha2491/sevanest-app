@@ -91,41 +91,66 @@ class _MyWorkScreenState extends ConsumerState<MyWorkScreen> {
         ? allBookings.first.scheduleTime.split(RegExp(r'[–-]')).first.trim()
         : '—';
 
-    return Scaffold(
-      backgroundColor: AppColors.canvas,
-      body: SafeArea(
-        child: RefreshIndicator(
-          onRefresh: () => notifier.loadBookings(),
-          color: AppColors.teal,
-          child: SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Top Brand & Header Row
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          if (ModalRoute.of(context)?.canPop ?? false) ...[
-                            IconButton(
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 32,
-                                minHeight: 32,
+    final canPopRoute = ModalRoute.of(context)?.canPop ?? false;
+    final isStandalone = widget.onNavigateToJobs == null;
+
+    return PopScope(
+      canPop: !isStandalone || canPopRoute,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && isStandalone && !canPopRoute) {
+          Navigator.of(context).pushNamedAndRemoveUntil(
+            RouteNames.home,
+            (route) => false,
+            arguments: 0,
+          );
+        }
+      },
+      child: Scaffold(
+        backgroundColor: AppColors.canvas,
+        body: SafeArea(
+          child: RefreshIndicator(
+            onRefresh: () => notifier.loadBookings(),
+            color: AppColors.teal,
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Top Brand & Header Row
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
+                            if (canPopRoute || isStandalone) ...[
+                              IconButton(
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 32,
+                                  minHeight: 32,
+                                ),
+                                icon: const Icon(
+                                  Icons.arrow_back_rounded,
+                                  color: AppColors.navy,
+                                ),
+                                onPressed: () {
+                                  if (Navigator.of(context).canPop()) {
+                                    Navigator.of(context).maybePop();
+                                  } else {
+                                    Navigator.of(
+                                      context,
+                                    ).pushNamedAndRemoveUntil(
+                                      RouteNames.home,
+                                      (route) => false,
+                                      arguments: 0,
+                                    );
+                                  }
+                                },
                               ),
-                              icon: const Icon(
-                                Icons.arrow_back_rounded,
-                                color: AppColors.navy,
-                              ),
-                              onPressed: () =>
-                                  Navigator.of(context).maybePop(),
-                            ),
-                            const SizedBox(width: 4),
-                          ],
+                              const SizedBox(width: 4),
+                            ],
                           ClipRRect(
                             borderRadius: BorderRadius.circular(6),
                             child: Image.asset(
@@ -393,6 +418,7 @@ class _MyWorkScreenState extends ConsumerState<MyWorkScreen> {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -826,8 +852,14 @@ class _MyWorkScreenState extends ConsumerState<MyWorkScreen> {
               onPressed: () {
                 if (widget.onNavigateToJobs != null) {
                   widget.onNavigateToJobs!();
+                } else if (Navigator.of(context).canPop()) {
+                  Navigator.of(context).maybePop();
                 } else {
-                  Navigator.of(context).pushNamed(RouteNames.home);
+                  Navigator.of(context).pushNamedAndRemoveUntil(
+                    RouteNames.home,
+                    (route) => false,
+                    arguments: 0,
+                  );
                 }
               },
               style: ElevatedButton.styleFrom(

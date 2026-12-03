@@ -342,6 +342,36 @@ abstract final class DisplayFormatters {
     return map[cleaned.toLowerCase()] ?? cleaned;
   }
 
+  /// Converts a full language display name (e.g. 'English', 'Hindi') to its ISO code ('en', 'hi').
+  static String toLanguageCode(String? nameOrCode) {
+    if (nameOrCode == null || nameOrCode.trim().isEmpty) return '';
+    final cleaned = nameOrCode.trim();
+    const reverseMap = {
+      'english': 'en',
+      'hindi': 'hi',
+      'telugu': 'te',
+      'tamil': 'ta',
+      'kannada': 'kn',
+      'marathi': 'mr',
+      'bengali': 'bn',
+      'gujarati': 'gu',
+      'malayalam': 'ml',
+      'odia': 'or',
+      'oriya': 'or',
+      'punjabi': 'pa',
+      'assamese': 'as',
+      'urdu': 'ur',
+      'bhojpuri': 'bho',
+      'maithili': 'mai',
+      'marwari': 'mwr',
+      'konkani': 'kok',
+      'nepali': 'ne',
+      'sindhi': 'sd',
+      'chhattisgarhi': 'hne',
+    };
+    return reverseMap[cleaned.toLowerCase()] ?? cleaned.toLowerCase();
+  }
+
   /// Formats language ISO codes with initial capitalization (e.g. 'en' -> 'En', 'hi' -> 'Hi', 'te' -> 'Te').
   static String formatLanguageCode(String? code) {
     if (code == null || code.trim().isEmpty) return '';

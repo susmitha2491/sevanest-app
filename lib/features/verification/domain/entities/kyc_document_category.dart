@@ -171,6 +171,7 @@ class KycCategoryConfig {
     }
 
     final rawServerStatus = matchedCheck?.status.toUpperCase();
+    final latestDoc = matchedCheck?.latestDocument;
 
     // 1. If backend explicitly verified or approved
     if (rawServerStatus == 'APPROVED' || rawServerStatus == 'VERIFIED') {
@@ -180,7 +181,10 @@ class KycCategoryConfig {
         textColor: const Color(0xFF0F766E),
         backgroundColor: const Color(0xFFCCFBF1),
         descriptionText: 'Verified by SevaNest operations',
-        remarks: matchedCheck?.remarks?.toString(),
+        remarks: matchedCheck?.effectiveRemark,
+        rejectionCode: matchedCheck?.rejectionCode,
+        isTerminal: matchedCheck?.terminal ?? false,
+        latestDocument: latestDoc,
         isVerified: true,
         isActionRequired: false,
         isPending: false,
@@ -188,50 +192,51 @@ class KycCategoryConfig {
       );
     }
 
-    // 2. If backend explicitly rejected or requested action
-    if (rawServerStatus == 'REJECTED' ||
-        rawServerStatus == 'ACTION_REQUIRED' ||
-        rawServerStatus == 'FAILED') {
-      final remarks = matchedCheck?.effectiveRemark ?? 'Correction requested';
+    // 2. If backend explicitly rejected, requested action, or reopened for re-verification
+    if (matchedCheck != null &&
+        (matchedCheck.isRejected || matchedCheck.isReverificationRequested)) {
+      final isTerminal = matchedCheck.terminal;
+      final defaultMsg = matchedCheck.isReverificationRequested
+          ? 'Re-verification requested. Please upload an updated document.'
+          : 'Correction requested';
+      final remarks = matchedCheck.effectiveRemark.isNotEmpty
+          ? matchedCheck.effectiveRemark
+          : defaultMsg;
       return KycCategoryStatus(
-        rawStatus: 'REJECTED',
-        statusLabel: 'Action Needed',
+        rawStatus: rawServerStatus ?? 'ACTION_REQUIRED',
+        statusLabel: isTerminal
+            ? 'Disqualified'
+            : (rawServerStatus == 'RECHECK_DUE'
+                ? 'Recheck Due'
+                : 'Action Needed'),
         textColor: const Color(0xFF93000A),
         backgroundColor: const Color(0xFFFFDAD6),
-        descriptionText: 'Reviewer Remark: $remarks',
+        descriptionText: isTerminal
+            ? 'Disqualified: $remarks'
+            : 'Reviewer Remark: $remarks',
         remarks: remarks,
+        rejectionCode: matchedCheck.rejectionCode,
+        isTerminal: isTerminal,
+        latestDocument: latestDoc,
         isVerified: false,
-        isActionRequired: true,
+        isActionRequired: !isTerminal,
         isPending: false,
         isSubmitted: false,
       );
     }
 
-    // 3. If in-review or recheck due
+    // 3. If in-review or submitted
     if (rawServerStatus == 'IN_REVIEW' || rawServerStatus == 'PENDING') {
-      return const KycCategoryStatus(
+      return KycCategoryStatus(
         rawStatus: 'IN_REVIEW',
         statusLabel: 'Under Review',
-        textColor: Color(0xFFB45309),
-        backgroundColor: Color(0xFFFEF3C7),
+        textColor: const Color(0xFFB45309),
+        backgroundColor: const Color(0xFFFEF3C7),
         descriptionText: 'Under Review by operations',
+        latestDocument: latestDoc,
         isVerified: false,
         isActionRequired: false,
         isPending: true,
-        isSubmitted: true,
-      );
-    }
-
-    if (rawServerStatus == 'RECHECK_DUE') {
-      return const KycCategoryStatus(
-        rawStatus: 'RECHECK_DUE',
-        statusLabel: 'Recheck Due',
-        textColor: Color(0xFFB45309),
-        backgroundColor: Color(0xFFFEF3C7),
-        descriptionText: 'Periodic re-verification due',
-        isVerified: false,
-        isActionRequired: true,
-        isPending: false,
         isSubmitted: true,
       );
     }
@@ -239,13 +244,14 @@ class KycCategoryConfig {
     if (rawServerStatus == 'SUBMITTED' ||
         (matchedCheck != null &&
             matchedCheck.documents.isNotEmpty &&
-            matchedCheck.documents.any((d) => d.status.toUpperCase() == 'UPLOADED'))) {
-      return const KycCategoryStatus(
+            matchedCheck.documents.any((d) => d.isUploadedOrSubmitted))) {
+      return KycCategoryStatus(
         rawStatus: 'SUBMITTED',
         statusLabel: 'Submitted',
-        textColor: Color(0xFF1D4ED8),
-        backgroundColor: Color(0xFFDBEAFE),
+        textColor: const Color(0xFF1D4ED8),
+        backgroundColor: const Color(0xFFDBEAFE),
         descriptionText: 'Submitted — Pending review',
+        latestDocument: latestDoc,
         isVerified: false,
         isActionRequired: false,
         isPending: true,
@@ -253,9 +259,28 @@ class KycCategoryConfig {
       );
     }
 
-    // 4. Fallback checking registration data:
+    // Optional checks with backend NOT_SUBMITTED must render 'Optional' (not fallback 'Submitted')
+    final isBackendOptionalNotSubmitted =
+        matchedCheck != null &&
+        rawServerStatus == 'NOT_SUBMITTED' &&
+        (!isMandatory || !matchedCheck.required);
+    if (isBackendOptionalNotSubmitted) {
+      return const KycCategoryStatus(
+        rawStatus: 'OPTIONAL',
+        statusLabel: 'Optional',
+        textColor: Color(0xFF475569),
+        backgroundColor: Color(0xFFF1F5F9),
+        descriptionText: 'Optional — upload if applicable',
+        isVerified: false,
+        isActionRequired: false,
+        isPending: false,
+        isSubmitted: false,
+      );
+    }
+
+    // 4. Fallback checking registration data (only when no server check status says NOT_SUBMITTED):
     // Category 4: Prior Employee Reference (from profile or draft employer details)
-    if (type == KycCategoryType.reference) {
+    if (type == KycCategoryType.reference && matchedCheck == null) {
       final prevEmp = profile?.previousEmployer;
       final draftEmp = draft?['previousEmployer'] as Map<String, dynamic>?;
       final hasEmployer = (prevEmp != null &&
@@ -350,7 +375,7 @@ class KycCategoryConfig {
     }
 
     // 5. Default: Optional vs Mandatory Not Submitted
-    if (!isMandatory) {
+    if (!isMandatory || (matchedCheck != null && !matchedCheck.required)) {
       return const KycCategoryStatus(
         rawStatus: 'OPTIONAL',
         statusLabel: 'Optional',
@@ -386,6 +411,9 @@ class KycCategoryStatus {
     required this.backgroundColor,
     required this.descriptionText,
     this.remarks,
+    this.rejectionCode,
+    this.isTerminal = false,
+    this.latestDocument,
     required this.isVerified,
     required this.isActionRequired,
     required this.isPending,
@@ -398,6 +426,9 @@ class KycCategoryStatus {
   final Color backgroundColor;
   final String descriptionText;
   final String? remarks;
+  final String? rejectionCode;
+  final bool isTerminal;
+  final DocumentViewModel? latestDocument;
   final bool isVerified;
   final bool isActionRequired;
   final bool isPending;

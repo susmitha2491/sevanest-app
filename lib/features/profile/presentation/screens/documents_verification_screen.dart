@@ -4,6 +4,7 @@ import 'package:sevanest_worker_app/core/constants/app_colors.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
 import 'package:sevanest_worker_app/features/verification/domain/entities/kyc_document_category.dart';
 import 'package:sevanest_worker_app/features/verification/presentation/screens/resubmit_document_screen.dart';
+import 'package:sevanest_worker_app/features/verification/presentation/widgets/document_preview_helper.dart';
 
 class DocumentsVerificationScreen extends ConsumerStatefulWidget {
   const DocumentsVerificationScreen({super.key});
@@ -28,19 +29,23 @@ class _DocumentsVerificationScreenState
     BuildContext context, {
     required KycCategoryConfig config,
     String? reviewerRemarks,
+    String? rejectionCode,
+    bool isTerminal = false,
     bool isInitialUpload = false,
   }) async {
-    final updated = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => ResubmitDocumentScreen(
           checkType: config.checkType,
           checkTitle: config.title,
           reviewerRemarks: reviewerRemarks,
+          rejectionCode: rejectionCode,
+          isTerminal: isTerminal,
           isInitialUpload: isInitialUpload,
         ),
       ),
     );
-    if (updated == true && mounted) {
+    if (mounted) {
       await ref.read(onboardingStateProvider.notifier).loadInitialProgress(silent: true);
     }
   }
@@ -327,6 +332,8 @@ class _DocumentsVerificationScreenState
                             context,
                             config: actionItem.config,
                             reviewerRemarks: actionItem.status.remarks,
+                            rejectionCode: actionItem.status.rejectionCode,
+                            isTerminal: actionItem.status.isTerminal,
                           ),
                         ),
                       ),
@@ -448,6 +455,59 @@ class _DocumentsVerificationScreenState
                                           : AppColors.textMuted),
                                 ),
                               ),
+                              if (item.status.latestDocument != null) ...[
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.insert_drive_file_outlined,
+                                      size: 13,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        DocumentPreviewHelper.formatSummary(
+                                          item.status.latestDocument!,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: AppColors.textSecondary,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                    if (item.status.latestDocument!.fileUrl !=
+                                            null &&
+                                        item.status.latestDocument!.fileUrl!
+                                            .trim()
+                                            .isNotEmpty)
+                                      TextButton(
+                                        key: Key(
+                                          'viewDoc_${item.config.checkType}',
+                                        ),
+                                        style: TextButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                        ),
+                                        onPressed: () =>
+                                            DocumentPreviewHelper.openPreview(
+                                          context,
+                                          title: item.config.title,
+                                          doc: item.status.latestDocument!,
+                                        ),
+                                        child: const Text(
+                                          'View',
+                                          style: TextStyle(fontSize: 11),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
                               if (isActionNeeded) ...[
                                 const SizedBox(height: 8),
                                 OutlinedButton.icon(
@@ -466,11 +526,16 @@ class _DocumentsVerificationScreenState
                                     context,
                                     config: item.config,
                                     reviewerRemarks: item.status.remarks,
+                                    rejectionCode: item.status.rejectionCode,
+                                    isTerminal: item.status.isTerminal,
                                   ),
                                 ),
                               ] else if (item.config.isFileBased &&
                                   !item.status.isVerified &&
-                                  !item.status.isSubmitted) ...[
+                                  (!item.status.isSubmitted ||
+                                      (!item.config.isMandatory &&
+                                          item.status.latestDocument == null &&
+                                          item.status.rawStatus != 'IN_REVIEW'))) ...[
                                 const SizedBox(height: 8),
                                 OutlinedButton.icon(
                                   key: Key('uploadDoc_${item.config.checkType}'),

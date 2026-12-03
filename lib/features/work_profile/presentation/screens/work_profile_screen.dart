@@ -56,11 +56,14 @@ class _WorkProfileScreenState extends ConsumerState<WorkProfileScreen> {
     );
   }
 
-  void _openEditDetailsSheet(
+  bool _isDetailsSheetOpen = false;
+
+  Future<void> _openEditDetailsSheet(
     WorkProfileModel profile,
     ChargeBasis? initialBasis,
-  ) {
-    showModalBottomSheet(
+  ) async {
+    _isDetailsSheetOpen = true;
+    final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -69,6 +72,43 @@ class _WorkProfileScreenState extends ConsumerState<WorkProfileScreen> {
         initialBasis: initialBasis,
       ),
     );
+    _isDetailsSheetOpen = false;
+    if (saved == true && mounted) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.check_circle_rounded, color: AppColors.success, size: 22),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Saved Successfully',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: const Text(
+            'Languages and fixing charge updated successfully.',
+            style: TextStyle(fontSize: 13.5, color: AppColors.textBody),
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    }
   }
 
   @override
@@ -78,7 +118,8 @@ class _WorkProfileScreenState extends ConsumerState<WorkProfileScreen> {
 
     ref.listen(workProfileStateProvider, (prev, next) {
       if (!mounted) return;
-      if (next.errorMessage != null &&
+      if (!_isDetailsSheetOpen &&
+          next.errorMessage != null &&
           next.errorMessage != prev?.errorMessage) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
@@ -90,7 +131,8 @@ class _WorkProfileScreenState extends ConsumerState<WorkProfileScreen> {
             ),
           );
       }
-      if (next.successMessage != null &&
+      if (!_isDetailsSheetOpen &&
+          next.successMessage != null &&
           next.successMessage != prev?.successMessage) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
@@ -1681,6 +1723,7 @@ class _EditDetailsBottomSheetState
   String? _languagesError;
   String? _basisError;
   String? _salaryError;
+  String? _saveError;
 
   static const List<String> _commonLanguages = [
     'Hindi',
@@ -1712,6 +1755,7 @@ class _EditDetailsBottomSheetState
     _selectedLanguages = rawLangs
         .map(DisplayFormatters.formatLanguage)
         .where((l) => l.isNotEmpty)
+        .toSet()
         .toList();
     if (_selectedLanguages.isEmpty) _selectedLanguages = ['English'];
     _selectedBasis = widget.initialBasis ?? widget.profile.chargeBasis;
@@ -1737,11 +1781,7 @@ class _EditDetailsBottomSheetState
             !currentLanguages.containsAll(_initialLanguages);
     final basisChanged = _selectedBasis != _initialBasis;
     final salaryChanged = _salaryController.text.trim() != _initialSalaryText;
-    final salaryValid =
-        ChargeBasis.parsePositiveRupeeAmount(_salaryController.text) != null;
-    return (languagesChanged || basisChanged || salaryChanged) &&
-        _selectedLanguages.isNotEmpty &&
-        salaryValid;
+    return languagesChanged || basisChanged || salaryChanged;
   }
 
   @override
@@ -1801,6 +1841,7 @@ class _EditDetailsBottomSheetState
   Future<void> _handleSave() async {
     if (!_hasChanges || !_validate()) return;
     final salary = ChargeBasis.parsePositiveRupeeAmount(_salaryController.text)!;
+    setState(() => _saveError = null);
 
     final success = await ref
         .read(workProfileStateProvider.notifier)
@@ -1812,8 +1853,14 @@ class _EditDetailsBottomSheetState
           expectedSalary: salary,
           salaryPeriod: _selectedBasis?.apiValue,
         );
-    if (success && mounted) {
-      Navigator.pop(context);
+    if (!mounted) return;
+    if (success) {
+      Navigator.pop(context, true);
+    } else {
+      setState(() {
+        _saveError = ref.read(workProfileStateProvider).errorMessage ??
+            'Failed to save languages and salary. Please try again.';
+      });
     }
   }
 
@@ -1871,11 +1918,10 @@ class _EditDetailsBottomSheetState
                 spacing: 8,
                 runSpacing: 8,
                 children: _commonLanguages.map((lang) {
-                  final isSelected =
-                      _selectedLanguages.contains(lang) ||
-                      _selectedLanguages.contains(
-                        lang.toLowerCase().substring(0, 2),
-                      );
+                  final isSelected = _selectedLanguages.any(
+                    (selected) =>
+                        DisplayFormatters.formatLanguage(selected) == lang,
+                  );
                   return FilterChip(
                     label: Text(
                       lang,
@@ -1901,13 +1947,14 @@ class _EditDetailsBottomSheetState
                     checkmarkColor: AppColors.primaryDark,
                     onSelected: (selected) {
                       setState(() {
+                        _saveError = null;
                         if (selected) {
-                          _selectedLanguages.add(lang);
+                          if (!isSelected) _selectedLanguages.add(lang);
                           _languagesError = null;
                         } else {
-                          _selectedLanguages.remove(lang);
-                          _selectedLanguages.remove(
-                            lang.toLowerCase().substring(0, 2),
+                          _selectedLanguages.removeWhere(
+                            (item) =>
+                                DisplayFormatters.formatLanguage(item) == lang,
                           );
                           if (_selectedLanguages.isEmpty) {
                             _languagesError = 'Select at least one option.';
@@ -2018,6 +2065,26 @@ class _EditDetailsBottomSheetState
                   }
                 },
               ),
+              if (_saveError != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.errorLight,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.error.withAlpha(80)),
+                  ),
+                  child: Text(
+                    _saveError!,
+                    style: const TextStyle(
+                      color: AppColors.error,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 24),
               ResponsiveButtonBox(
                 minHeight: 48,

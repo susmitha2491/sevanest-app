@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -6,9 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
+import 'package:sevanest_worker_app/core/errors/failures.dart';
 import 'package:sevanest_worker_app/core/utils/document_validation_utils.dart';
 import 'package:sevanest_worker_app/core/utils/phone_number_utils.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/features/verification/presentation/widgets/document_preview_helper.dart';
 import 'package:sevanest_worker_app/shared/widgets/responsive_layout.dart';
 
 class ResubmitDocumentScreen extends ConsumerStatefulWidget {
@@ -46,11 +49,20 @@ class _ResubmitDocumentScreenState
 
   bool _isUploading = false;
   String? _uploadError;
+  String? _uploadedDocumentId;
+  bool _isStorageUploaded = false;
+  bool _isUploadConfirmed = false;
 
   late final TextEditingController _docNumberController;
   late final TextEditingController _expiresOnController;
   String? _expiresOnError;
   late bool _isTerminalLocal;
+
+  void _resetPendingUploadProgress() {
+    _uploadedDocumentId = null;
+    _isStorageUploaded = false;
+    _isUploadConfirmed = false;
+  }
 
   bool get _isAadhaarCheck {
     final ct = widget.checkType.toUpperCase();
@@ -122,6 +134,7 @@ class _ResubmitDocumentScreenState
 
       if (!mounted) return;
       setState(() {
+        _resetPendingUploadProgress();
         _selectedFilePath = path;
         _selectedFileName = name;
         _selectedFileSize = bytes.length;
@@ -163,6 +176,7 @@ class _ResubmitDocumentScreenState
         }
         if (!mounted) return;
         setState(() {
+          _resetPendingUploadProgress();
           _selectedFilePath = picked.path;
           _selectedFileName = picked.name;
           _selectedFileSize = bytes.length;
@@ -281,25 +295,33 @@ class _ResubmitDocumentScreenState
       }
       final contentType = validation.contentType!;
 
-      final instruction = await repo.requestDocumentUpload(
-        checkType: widget.checkType,
-        contentType: contentType,
-        sizeBytes: bytes.length,
-      );
+      if (_uploadedDocumentId == null || !_isStorageUploaded) {
+        final instruction = await repo.requestDocumentUpload(
+          checkType: widget.checkType,
+          contentType: contentType,
+          sizeBytes: bytes.length,
+        );
+        _uploadedDocumentId = instruction.documentId;
+        await repo.uploadDocumentFile(
+          uploadUrl: instruction.uploadUrl,
+          httpMethod: instruction.httpMethod,
+          fileBytes: bytes,
+          contentType: instruction.contentType.isNotEmpty
+              ? instruction.contentType
+              : contentType,
+        );
+        _isStorageUploaded = true;
+      }
 
-      await repo.uploadDocumentFile(
-        uploadUrl: instruction.uploadUrl,
-        httpMethod: instruction.httpMethod,
-        fileBytes: bytes,
-        contentType: instruction.contentType.isNotEmpty
-            ? instruction.contentType
-            : contentType,
-      );
+      final docId = _uploadedDocumentId!;
+      if (!_isUploadConfirmed) {
+        await repo.confirmDocumentUpload(docId);
+        _isUploadConfirmed = true;
+      }
 
-      await repo.confirmDocumentUpload(instruction.documentId);
       await ref.read(onboardingStateProvider.notifier).recordDocumentUpload(
         checkType: widget.checkType,
-        documentId: instruction.documentId,
+        documentId: docId,
         localFilePath: _selectedFilePath ?? '',
         fileName: _selectedFileName!,
         fileSizeBytes: bytes.length,
@@ -307,6 +329,24 @@ class _ResubmitDocumentScreenState
         status: 'UPLOADED',
         isUploaded: true,
       );
+
+      if (widget.checkType.toUpperCase() == 'PREVIOUS_EMPLOYMENT') {
+        final obState = ref.read(onboardingStateProvider);
+        if (obState.profile?.previousEmployer == null) {
+          final draftEmp =
+              obState.draftData['previousEmployer'] as Map<String, dynamic>?;
+          final empName = draftEmp?['name']?.toString().trim() ?? '';
+          final empMobile = draftEmp?['mobile']?.toString().trim() ?? '';
+          if (empName.isNotEmpty && empMobile.isNotEmpty) {
+            try {
+              await repo.updateProfileStep({
+                'previousEmployer': {'name': empName, 'mobile': empMobile},
+              });
+            } catch (_) {}
+          }
+        }
+      }
+
       await repo.submitCheck(
         widget.checkType,
         documentNumber: documentNumber,
@@ -332,14 +372,23 @@ class _ResubmitDocumentScreenState
       Navigator.pop(context, true);
     } catch (e) {
       if (!mounted) return;
+      final failure = e is Failure ? e : null;
+      final code = failure?.code?.toUpperCase();
+      final statusCode = failure?.statusCode;
       final errStr = e.toString();
+      final lowerErr = errStr.toLowerCase();
+
       final isDisqualified =
-          errStr.contains('CHECK_DISQUALIFIED') || errStr.contains('409');
-      final isLocked =
-          errStr.contains('CHECK_NOT_EDITABLE') ||
-          errStr.contains('cannot be changed');
+          code == 'CHECK_DISQUALIFIED' || errStr.contains('CHECK_DISQUALIFIED');
+      final isLocked = !isDisqualified &&
+          (code == 'CHECK_NOT_EDITABLE' ||
+              statusCode == 409 ||
+              errStr.contains('CHECK_NOT_EDITABLE') ||
+              lowerErr.contains('not editable') ||
+              lowerErr.contains('cannot be changed'));
 
       if (isDisqualified) {
+        _resetPendingUploadProgress();
         setState(() {
           _isUploading = false;
           _isTerminalLocal = true;
@@ -349,24 +398,67 @@ class _ResubmitDocumentScreenState
         return;
       }
 
+      if (isLocked) {
+        _resetPendingUploadProgress();
+        unawaited(
+          ref
+              .read(onboardingStateProvider.notifier)
+              .loadInitialProgress(silent: true),
+        );
+        setState(() {
+          _isUploading = false;
+          _uploadError =
+              'This check cannot be edited right now (409 CHECK_NOT_EDITABLE). It is currently under review or approved until Operations reopens it for re-verification.';
+        });
+        return;
+      }
+
+      if (statusCode == 404 || code == 'DOCUMENT_NOT_FOUND') {
+        _resetPendingUploadProgress();
+      }
+
       final cleanErr = PhoneNumberUtils.sanitizeErrorMessage(
-        errStr,
-        defaultMessage: 'Document upload failed. Please check the file and try again.',
+        failure?.message ?? errStr,
+        defaultMessage:
+            'Document upload failed. Please check the file and try again.',
       );
-      final userMessage = isLocked
-          ? 'This check is currently under review or already approved and cannot be modified.'
-          : '$cleanErr Tap Retry to try again.';
+      final isCheckNotReady =
+          _isUploadConfirmed &&
+          (cleanErr.toLowerCase().contains('cannot be submitted') ||
+              lowerErr.contains('cannot be submitted'));
+      if (isCheckNotReady) {
+        unawaited(
+          ref
+              .read(onboardingStateProvider.notifier)
+              .loadInitialProgress(silent: true),
+        );
+      }
       setState(() {
         _isUploading = false;
-        _uploadError = userMessage;
+        _uploadError = isCheckNotReady
+            ? (widget.checkType.toUpperCase() == 'PREVIOUS_EMPLOYMENT'
+                  ? 'Document uploaded, but this check cannot be submitted without previous employer details.'
+                  : 'Document uploaded, but $cleanErr')
+            : '$cleanErr Tap Retry to try again.';
       });
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final obState = ref.watch(onboardingStateProvider);
+    final liveCheck = obState.verificationStatus?.getCheck(widget.checkType);
+    final latestDoc = liveCheck?.latestDocument;
+    final storedDoc = obState.getDocument(widget.checkType);
+    final effectiveRemarks =
+        (liveCheck != null && liveCheck.effectiveRemark.isNotEmpty)
+            ? liveCheck.effectiveRemark
+            : widget.reviewerRemarks;
     final hasRemarks =
-        widget.reviewerRemarks != null && widget.reviewerRemarks!.isNotEmpty;
+        effectiveRemarks != null && effectiveRemarks.trim().isNotEmpty;
+    final effectiveRejectionCode = liveCheck?.rejectionCode ?? widget.rejectionCode;
+    final isLockedByServer =
+        liveCheck != null && (liveCheck.isPendingReview || liveCheck.isApproved);
 
     return Scaffold(
       appBar: AppBar(
@@ -467,16 +559,18 @@ class _ResubmitDocumentScreenState
                             size: 20,
                           ),
                           const SizedBox(width: 8),
-                          const Text(
-                            'Action Needed: Reviewer Remark',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF92400E),
+                          const Expanded(
+                            child: Text(
+                              'Action Needed: Reviewer Remark',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF92400E),
+                              ),
                             ),
                           ),
-                          if (widget.rejectionCode != null) ...[
-                            const Spacer(),
+                          if (effectiveRejectionCode != null) ...[
+                            const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 6,
@@ -487,7 +581,7 @@ class _ResubmitDocumentScreenState
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: Text(
-                                widget.rejectionCode!,
+                                effectiveRejectionCode,
                                 style: const TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.bold,
@@ -500,7 +594,7 @@ class _ResubmitDocumentScreenState
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        widget.reviewerRemarks!,
+                        effectiveRemarks,
                         style: const TextStyle(
                           fontSize: 13,
                           color: Color(0xFF78350F),
@@ -511,6 +605,82 @@ class _ResubmitDocumentScreenState
                   ),
                 ),
                 const SizedBox(height: 24),
+              ],
+
+              if (!_isTerminalLocal &&
+                  (latestDoc != null ||
+                      (storedDoc != null && storedDoc.isUploaded))) ...[
+                Container(
+                  key: const Key('latestSubmittedDocumentCard'),
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  margin: const EdgeInsets.only(bottom: 20),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: isLockedByServer
+                          ? AppColors.primary.withAlpha(80)
+                          : AppColors.borderLight,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            isLockedByServer
+                                ? Icons.verified_outlined
+                                : Icons.history_rounded,
+                            size: 18,
+                            color: isLockedByServer
+                                ? AppColors.primary
+                                : AppColors.textSecondary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              isLockedByServer
+                                  ? 'Active Submitted Document'
+                                  : 'Previous Submission (Replace Below)',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.textHeadline,
+                              ),
+                            ),
+                          ),
+                          if (latestDoc?.fileUrl != null &&
+                              latestDoc!.fileUrl!.trim().isNotEmpty)
+                            TextButton.icon(
+                              key: const Key('previewLatestDocButton'),
+                              onPressed: () => DocumentPreviewHelper.openPreview(
+                                context,
+                                title: widget.checkTitle,
+                                doc: latestDoc,
+                              ),
+                              icon: const Icon(Icons.visibility_outlined, size: 16),
+                              label: const Text('View'),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        latestDoc != null
+                            ? DocumentPreviewHelper.formatSummary(latestDoc)
+                            : '${storedDoc!.fileName ?? 'Uploaded Document'} • ${storedDoc.status}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
 
               if (!_isTerminalLocal) ...[
@@ -730,6 +900,7 @@ class _ResubmitDocumentScreenState
                               TextButton.icon(
                                 onPressed: () {
                                   setState(() {
+                                    _resetPendingUploadProgress();
                                     _selectedFilePath = null;
                                     _selectedFileName = null;
                                     _selectedFileSize = null;

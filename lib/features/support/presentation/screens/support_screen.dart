@@ -43,7 +43,18 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
         elevation: 0,
         surfaceTintColor: Colors.transparent,
         automaticallyImplyLeading: false,
-        titleSpacing: 16,
+        leading: (ModalRoute.of(context)?.canPop ?? false)
+            ? IconButton(
+                icon: const Icon(
+                  Icons.arrow_back_ios_new_rounded,
+                  size: 18,
+                  color: AppColors.navy,
+                ),
+                tooltip: 'Back',
+                onPressed: () => Navigator.of(context).maybePop(),
+              )
+            : null,
+        titleSpacing: (ModalRoute.of(context)?.canPop ?? false) ? 0 : 16,
         title: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [

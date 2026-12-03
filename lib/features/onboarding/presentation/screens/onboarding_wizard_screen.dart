@@ -169,7 +169,7 @@ class OnboardingWizardScreen extends ConsumerWidget {
           onSubmit: () {
             Navigator.of(
               context,
-            ).pushReplacementNamed(RouteNames.verificationStatus);
+            ).pushNamed(RouteNames.verificationStatus);
           },
         );
     }

@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/core/config/core_providers.dart';
 import 'package:sevanest_worker_app/core/network/api_client.dart';
+import 'package:sevanest_worker_app/core/utils/display_formatters.dart';
 import 'package:sevanest_worker_app/features/work_profile/data/models/work_profile_model.dart';
 import 'package:sevanest_worker_app/features/work_profile/domain/repositories/work_profile_repository.dart';
 
@@ -59,13 +60,16 @@ class WorkProfileRepositoryImpl implements WorkProfileRepository {
     required int expectedSalary,
   }) async {
     final expMonths = experienceYears * 12;
+    final encodedLanguages = languages
+        .map(DisplayFormatters.toLanguageCode)
+        .where((l) => l.isNotEmpty)
+        .toSet()
+        .toList();
     await apiClient.patch(
       '/api/v1/workers/me',
       body: {
-        'experience': expMonths,
         'experienceMonths': expMonths,
-        'experienceYears': experienceYears,
-        'languages': languages,
+        'languages': encodedLanguages,
         'expectedSalary': expectedSalary,
       },
       requiresAuth: true,

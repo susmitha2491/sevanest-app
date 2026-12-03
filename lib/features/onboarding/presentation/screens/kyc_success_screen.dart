@@ -44,10 +44,7 @@ class _KycSuccessScreenState extends ConsumerState<KycSuccessScreen> {
       await notifier.loadInitialProgress();
     } catch (_) {}
     if (!mounted) return;
-    Navigator.of(context).pushNamedAndRemoveUntil(
-      RouteNames.verificationStatus,
-      (route) => false,
-    );
+    Navigator.of(context).pushNamed(RouteNames.verificationStatus);
   }
 
   @override

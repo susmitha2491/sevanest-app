@@ -68,11 +68,17 @@ class OnboardingWizardState {
     // Also check verificationStatus directly from backend
     final chk = verificationStatus?.getCheck(ct);
     if (chk != null) {
-      if (chk.documents.any((d) => d.status.toUpperCase() == 'UPLOADED')) {
+      if (chk.isRejected || chk.isReverificationRequested) {
+        return false;
+      }
+      if (chk.documents.any((d) => d.isUploadedOrSubmitted)) {
         return true;
       }
       final st = chk.status.toUpperCase();
-      if (st == 'APPROVED' || st == 'SUBMITTED' || st == 'IN_REVIEW') {
+      if (st == 'APPROVED' ||
+          st == 'VERIFIED' ||
+          st == 'SUBMITTED' ||
+          st == 'IN_REVIEW') {
         return true;
       }
     }
@@ -334,51 +340,70 @@ class OnboardingNotifier extends Notifier<OnboardingWizardState> {
       if (status != null && status.checks.isNotEmpty) {
         for (final chk in status.checks) {
           final ct = chk.checkType.toUpperCase();
-          final uploadedDoc = chk.documents
-              .where((d) => d.status.toUpperCase() == 'UPLOADED')
-              .firstOrNull;
-          final isCheckActive = chk.status.toUpperCase() == 'APPROVED' ||
-              chk.status.toUpperCase() == 'SUBMITTED' ||
-              chk.status.toUpperCase() == 'IN_REVIEW';
+          final latestDoc = chk.latestDocument;
+          final isCheckActive = chk.isApproved || chk.isPendingReview;
           final existing = docs[ct];
+          final sameDocId =
+              latestDoc != null &&
+              existing?.documentId != null &&
+              latestDoc.id == existing!.documentId;
+          final resolvedLocalPath = (latestDoc == null || sameDocId)
+              ? existing?.localFilePath
+              : null;
+          final resolvedLocalBackPath = (latestDoc == null || sameDocId)
+              ? existing?.localBackPath
+              : null;
+          final resolvedFileName =
+              (latestDoc?.fileName != null &&
+                  latestDoc!.fileName!.trim().isNotEmpty)
+              ? latestDoc.fileName!.trim()
+              : ((latestDoc == null || sameDocId) ? existing?.fileName : null);
 
-          if (chk.isRejected) {
+          if (chk.isRejected || chk.isReverificationRequested) {
             docs[ct] = KycDocumentItemModel(
               checkType: ct,
-              documentType: existing?.documentType,
-              documentId: uploadedDoc?.id ?? existing?.documentId,
-              localFilePath: existing?.localFilePath,
-              localBackPath: existing?.localBackPath,
-              fileName: existing?.fileName,
-              fileSizeBytes: uploadedDoc?.sizeBytes ?? existing?.fileSizeBytes,
-              contentType: uploadedDoc?.contentType ?? existing?.contentType,
-              status: 'REJECTED',
+              documentType: latestDoc?.documentType ?? existing?.documentType,
+              documentId: latestDoc?.id ?? existing?.documentId,
+              localFilePath: resolvedLocalPath,
+              localBackPath: resolvedLocalBackPath,
+              fileName: resolvedFileName,
+              fileSizeBytes: latestDoc?.sizeBytes ??
+                  (sameDocId ? existing.fileSizeBytes : null),
+              contentType: latestDoc?.contentType ??
+                  (sameDocId ? existing.contentType : null),
+              status: chk.status.toUpperCase(),
               isUploaded: false,
               isDeferred: false,
               errorMessage: chk.effectiveRemark,
               documentNumber:
                   chk.maskedDocumentNumber ?? existing?.documentNumber,
               expiresOn: chk.documentExpiresOn ?? existing?.expiresOn,
+              updatedAt:
+                  latestDoc?.createdAt?.toIso8601String() ?? existing?.updatedAt,
             );
-          } else if (uploadedDoc != null || isCheckActive) {
+          } else if (latestDoc != null || isCheckActive) {
             docs[ct] = KycDocumentItemModel(
               checkType: ct,
-              documentType: existing?.documentType,
-              documentId: uploadedDoc?.id ?? existing?.documentId,
-              localFilePath: existing?.localFilePath,
-              localBackPath: existing?.localBackPath,
-              fileName: existing?.fileName,
-              fileSizeBytes: uploadedDoc?.sizeBytes ?? existing?.fileSizeBytes,
-              contentType: uploadedDoc?.contentType ?? existing?.contentType,
+              documentType: latestDoc?.documentType ?? existing?.documentType,
+              documentId: latestDoc?.id ?? existing?.documentId,
+              localFilePath: resolvedLocalPath,
+              localBackPath: resolvedLocalBackPath,
+              fileName: resolvedFileName,
+              fileSizeBytes: latestDoc?.sizeBytes ??
+                  (sameDocId ? existing.fileSizeBytes : null),
+              contentType: latestDoc?.contentType ??
+                  (sameDocId ? existing.contentType : null),
               status: isCheckActive ? chk.status.toUpperCase() : 'UPLOADED',
               isUploaded: true,
               isDeferred: false,
               documentNumber:
                   chk.maskedDocumentNumber ?? existing?.documentNumber,
               expiresOn: chk.documentExpiresOn ?? existing?.expiresOn,
+              updatedAt:
+                  latestDoc?.createdAt?.toIso8601String() ?? existing?.updatedAt,
             );
           } else if (existing != null) {
-            // Backend reports NOT_SUBMITTED and no confirmed UPLOADED document exists
+            // Backend reports NOT_SUBMITTED and no confirmed document exists
             docs[ct] = KycDocumentItemModel(
               checkType: ct,
               documentType: existing.documentType,
@@ -419,6 +444,10 @@ class OnboardingNotifier extends Notifier<OnboardingWizardState> {
       final mergedDraft = Map<String, dynamic>.from(draft ?? {});
       mergedDraft['documents'] =
           docs.map((k, v) => MapEntry(k, v.toJson()));
+      _syncLegacyDraftDocFields(mergedDraft, docs);
+      if (draft != null && status != null && status.checks.isNotEmpty) {
+        await repo.saveDraft(mergedDraft);
+      }
 
       String? remotePhotoUrl;
       try {
@@ -559,6 +588,83 @@ class OnboardingNotifier extends Notifier<OnboardingWizardState> {
         isInitialLoading: false,
       );
     }
+  }
+
+  /// Keeps legacy top-level draft document keys aligned with synchronized server records
+  /// so stale filenames/IDs from older submissions never resurface on refresh.
+  void _syncLegacyDraftDocFields(
+    Map<String, dynamic> draft,
+    Map<String, KycDocumentItemModel> docs,
+  ) {
+    void syncKey(
+      String checkType, {
+      required String uploadedKey,
+      required String docIdKey,
+      required String nameKey,
+      required String pathKey,
+    }) {
+      final item = docs[checkType];
+      if (item == null) return;
+      draft[uploadedKey] = item.isUploaded;
+      if (item.documentId != null && item.documentId!.isNotEmpty) {
+        draft[docIdKey] = item.documentId;
+      } else {
+        draft.remove(docIdKey);
+      }
+      if (item.fileName != null && item.fileName!.isNotEmpty) {
+        draft[nameKey] = item.fileName;
+      } else {
+        draft.remove(nameKey);
+      }
+      if (item.localFilePath != null && item.localFilePath!.isNotEmpty) {
+        draft[pathKey] = item.localFilePath;
+      } else {
+        draft.remove(pathKey);
+      }
+    }
+
+    syncKey(
+      'IDENTITY',
+      uploadedKey: 'isAadhaarUploaded',
+      docIdKey: 'aadhaarDocId',
+      nameKey: 'aadhaarFileName',
+      pathKey: 'aadhaarFilePath',
+    );
+    syncKey(
+      'ADDRESS',
+      uploadedKey: 'isAddressProofUploaded',
+      docIdKey: 'addressProofDocId',
+      nameKey: 'addressProofFileName',
+      pathKey: 'addressProofFilePath',
+    );
+    syncKey(
+      'POLICE_VERIFICATION',
+      uploadedKey: 'isPoliceUploaded',
+      docIdKey: 'policeDocId',
+      nameKey: 'policeFileName',
+      pathKey: 'policeFilePath',
+    );
+    syncKey(
+      'SKILL_CERTIFICATE',
+      uploadedKey: 'isSkillUploaded',
+      docIdKey: 'skillDocId',
+      nameKey: 'skillFileName',
+      pathKey: 'skillFilePath',
+    );
+    syncKey(
+      'PREVIOUS_EMPLOYMENT',
+      uploadedKey: 'isReferenceDocUploaded',
+      docIdKey: 'referenceDocDocId',
+      nameKey: 'referenceDocName',
+      pathKey: 'referenceDocPath',
+    );
+    syncKey(
+      'LICENSE',
+      uploadedKey: 'isDrivingLicenceUploaded',
+      docIdKey: 'drivingLicenceDocId',
+      nameKey: 'drivingLicenceFileName',
+      pathKey: 'drivingLicencePath',
+    );
   }
 
   /// Records an independent document upload and persists it to local draft
@@ -989,17 +1095,28 @@ class OnboardingNotifier extends Notifier<OnboardingWizardState> {
     required String name,
     required String mobile,
   }) async {
+    final cleanName = name.trim();
+    final cleanMobile = PhoneNumberUtils.normalize(mobile);
+    state = state.copyWith(clearError: true);
     final repo = ref.read(onboardingRepositoryProvider);
     try {
       await repo.updateProfileStep({
-        'emergencyContact': {'name': name, 'mobile': mobile},
+        'emergencyContact': {'name': cleanName, 'mobile': cleanMobile},
+      });
+      await saveStepDraft({
+        'emergencyName': cleanName,
+        'emergencyMobile': cleanMobile,
+        'emergencyContact': {'name': cleanName, 'mobile': cleanMobile},
       });
       final updatedProfile = await repo.getProfile();
+      if (!ref.mounted) return false;
       if (updatedProfile != null) {
         state = state.copyWith(profile: updatedProfile);
       }
       return true;
-    } catch (_) {
+    } catch (e) {
+      if (!ref.mounted) return false;
+      state = state.copyWith(errorMessage: _userFriendlyErrorMessage(e));
       return false;
     }
   }
