@@ -185,14 +185,20 @@ class _VerificationStatusScreenState
       return chk.terminal
           ? 'Check permanently disqualified by operations.$termSuffix'
           : 'Needs correction. Tap to view remarks and resubmit.';
-    } else if (chk.isReverificationRequested) {
+    } else if (chk.isReverificationRequested || chk.isExplicitRecheckInReview) {
       final rem = chk.effectiveRemark.trim();
+      final reqDate = chk.formattedRecheckDate;
+      final dateSuffix = (reqDate != null && reqDate.isNotEmpty)
+          ? ' • Requested: $reqDate'
+          : '';
       if (rem.isNotEmpty) {
-        return rem;
+        return '$rem$dateSuffix';
       }
-      return norm == 'RECHECK_DUE'
-          ? 'Periodic re-verification due. Tap to update.'
-          : 'Re-verification requested. Tap to upload updated document.';
+      return (norm == 'RECHECK_DUE'
+              ? 'Periodic re-verification due. Tap to update.'
+              : 'Re-verification requested. Tap to upload updated document.') +
+          docSuffix +
+          dateSuffix;
     } else if (norm == 'NOT_SUBMITTED') {
       return 'Not submitted. Tap to upload document.';
     } else if (norm == 'SUBMITTED') {
@@ -239,7 +245,11 @@ class _VerificationStatusScreenState
           ),
           remarks: otpCheck.effectiveRemark,
           rejectionCode: otpCheck.rejectionCode,
+          recheckRequestedAt: otpCheck.formattedRecheckDate,
           isTerminal: otpCheck.terminal,
+          isReverificationRequested:
+              otpCheck.isReverificationRequested ||
+              otpCheck.isExplicitRecheckInReview,
           canResubmit: otpCheck.isActionable,
           latestDocument: otpCheck.latestDocument,
         ),
@@ -272,7 +282,11 @@ class _VerificationStatusScreenState
           subtitle: _subtitleForCheck(idCheck),
           remarks: idCheck.effectiveRemark,
           rejectionCode: idCheck.rejectionCode,
+          recheckRequestedAt: idCheck.formattedRecheckDate,
           isTerminal: idCheck.terminal,
+          isReverificationRequested:
+              idCheck.isReverificationRequested ||
+              idCheck.isExplicitRecheckInReview,
           canResubmit: idCheck.isActionable,
           latestDocument: idCheck.latestDocument,
         ),
@@ -301,7 +315,11 @@ class _VerificationStatusScreenState
           subtitle: _subtitleForCheck(addrCheck),
           remarks: addrCheck.effectiveRemark,
           rejectionCode: addrCheck.rejectionCode,
+          recheckRequestedAt: addrCheck.formattedRecheckDate,
           isTerminal: addrCheck.terminal,
+          isReverificationRequested:
+              addrCheck.isReverificationRequested ||
+              addrCheck.isExplicitRecheckInReview,
           canResubmit: addrCheck.isActionable,
           latestDocument: addrCheck.latestDocument,
         ),
@@ -338,7 +356,11 @@ class _VerificationStatusScreenState
           subtitle: _subtitleForCheck(crimCheck),
           remarks: crimCheck.effectiveRemark,
           rejectionCode: crimCheck.rejectionCode,
+          recheckRequestedAt: crimCheck.formattedRecheckDate,
           isTerminal: crimCheck.terminal,
+          isReverificationRequested:
+              crimCheck.isReverificationRequested ||
+              crimCheck.isExplicitRecheckInReview,
           canResubmit: crimCheck.isActionable,
           latestDocument: crimCheck.latestDocument,
         ),
@@ -375,7 +397,11 @@ class _VerificationStatusScreenState
           subtitle: _subtitleForCheck(skillCheck),
           remarks: skillCheck.effectiveRemark,
           rejectionCode: skillCheck.rejectionCode,
+          recheckRequestedAt: skillCheck.formattedRecheckDate,
           isTerminal: skillCheck.terminal,
+          isReverificationRequested:
+              skillCheck.isReverificationRequested ||
+              skillCheck.isExplicitRecheckInReview,
           canResubmit: skillCheck.isActionable,
           latestDocument: skillCheck.latestDocument,
         ),
@@ -426,7 +452,11 @@ class _VerificationStatusScreenState
           subtitle: _subtitleForCheck(refCheck),
           remarks: refCheck.effectiveRemark,
           rejectionCode: refCheck.rejectionCode,
+          recheckRequestedAt: refCheck.formattedRecheckDate,
           isTerminal: refCheck.terminal,
+          isReverificationRequested:
+              refCheck.isReverificationRequested ||
+              refCheck.isExplicitRecheckInReview,
           canResubmit: refCheck.isActionable,
           latestDocument: refCheck.latestDocument,
         ),
@@ -465,7 +495,10 @@ class _VerificationStatusScreenState
             subtitle: _subtitleForCheck(c),
             remarks: c.effectiveRemark,
             rejectionCode: c.rejectionCode,
+            recheckRequestedAt: c.formattedRecheckDate,
             isTerminal: c.terminal,
+            isReverificationRequested:
+                c.isReverificationRequested || c.isExplicitRecheckInReview,
             canResubmit: c.isActionable,
             latestDocument: c.latestDocument,
           ),
@@ -631,9 +664,7 @@ class _VerificationStatusScreenState
               Builder(
                 builder: (context) {
                   final anyRejected =
-                      status?.checks.any(
-                        (c) => c.isRejected || c.isReverificationRequested,
-                      ) ??
+                      status?.actionableReverificationChecks.isNotEmpty ??
                       false;
                   final isActionNeeded = isActionRequired || anyRejected;
 
@@ -718,9 +749,7 @@ class _VerificationStatusScreenState
               Builder(
                 builder: (context) {
                   final anyRejected =
-                      status?.checks.any(
-                        (c) => c.isRejected || c.isReverificationRequested,
-                      ) ??
+                      status?.actionableReverificationChecks.isNotEmpty ??
                       false;
                   final isActionNeeded = isActionRequired || anyRejected;
 
@@ -774,6 +803,144 @@ class _VerificationStatusScreenState
                           height: 1.4,
                         ),
                       ),
+                      if (isLive && isActionNeeded) ...[
+                        const SizedBox(height: 12),
+                        Builder(
+                          builder: (context) {
+                            final reopenedChecks =
+                                status?.actionableReverificationChecks ??
+                                const [];
+                            final primaryCheck = reopenedChecks.firstOrNull;
+                            final docTitle = primaryCheck?.displayCheckType ??
+                                'Verification Document';
+                            final reqDate = primaryCheck?.formattedRecheckDate;
+                            final remarks =
+                                primaryCheck?.effectiveRemark.trim() ?? '';
+                            return Container(
+                              key: const Key('activeReverificationCallout'),
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFFBEB),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: const Color(0xFFF59E0B),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.assignment_late_outlined,
+                                        color: Color(0xFFB45309),
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          reopenedChecks.length == 1
+                                              ? 'Action Required – Re-verification ($docTitle)'
+                                              : 'Action Required – Document Re-verification',
+                                          style: const TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.bold,
+                                            color: Color(0xFF92400E),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    remarks.isNotEmpty
+                                        ? remarks
+                                        : 'Your account remains active while Operations requested an updated document submission.',
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      color: Color(0xFF78350F),
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                  if (reqDate != null && reqDate.isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Requested on: $reqDate',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF92400E),
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 10),
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: ElevatedButton.icon(
+                                      key: const Key(
+                                        'activeReverificationUploadBtn',
+                                      ),
+                                      onPressed: () async {
+                                        if (reopenedChecks.length == 1 &&
+                                            primaryCheck != null) {
+                                          await Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  ResubmitDocumentScreen(
+                                                checkType:
+                                                    primaryCheck.checkType,
+                                                checkTitle: primaryCheck
+                                                    .displayCheckType,
+                                                reviewerRemarks:
+                                                    primaryCheck.effectiveRemark,
+                                                rejectionCode:
+                                                    primaryCheck.rejectionCode,
+                                                isTerminal:
+                                                    primaryCheck.terminal,
+                                              ),
+                                            ),
+                                          );
+                                          if (context.mounted) {
+                                            await ref
+                                                .read(
+                                                  onboardingStateProvider
+                                                      .notifier,
+                                                )
+                                                .loadInitialProgress(
+                                                  silent: true,
+                                                );
+                                          }
+                                        } else {
+                                          await Navigator.of(
+                                            context,
+                                          ).pushNamed(RouteNames.documents);
+                                        }
+                                      },
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: const Color(
+                                          0xFFB45309,
+                                        ),
+                                        foregroundColor: Colors.white,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.upload_file_rounded,
+                                        size: 16,
+                                      ),
+                                      label: Text(
+                                        reopenedChecks.length == 1
+                                            ? 'Upload $docTitle'
+                                            : 'View Documents Requiring Action',
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ],
                     ],
                   );
                 },
@@ -1011,7 +1178,9 @@ class _VerificationStatusScreenState
                                   : (isAwaitingActivation
                                         ? 'All checks approved. Account is awaiting Operations sign-off and activation before appearing in household searches.'
                                         : (isRejectedOverall
-                                              ? 'Application has been rejected by compliance operations. You are not eligible for matching.'
+                                              ? ((status?.applicationRejection?.reason ?? '').isNotEmpty
+                                                    ? 'Application rejected by compliance operations: ${status!.applicationRejection!.reason} You are not eligible for matching.'
+                                                    : 'Application has been rejected by compliance operations. You are not eligible for matching.')
                                               : 'A worker must not be considered fully verified or eligible for matching until every required verification check is approved by an authorized Verification Executive.')),
                               style: TextStyle(
                                 fontSize: 12,
@@ -1090,6 +1259,8 @@ class _VerificationStatusScreenState
                           subtitle: item.subtitle,
                           status: item.status,
                           isTerminal: item.isTerminal,
+                          isReverificationRequested:
+                              item.isReverificationRequested,
                           isNeutralUnavailable: item.isNeutralUnavailable,
                           onViewDocument: (item.latestDocument?.fileUrl != null &&
                                   item.latestDocument!.fileUrl!.trim().isNotEmpty)
@@ -1173,17 +1344,19 @@ class _VerificationStatusScreenState
                   final allApproved =
                       hasChecks && checks.every((c) => c.isApproved);
                   final anyRejected = checks.any(
-                    (c) => c.isRejected || c.isReverificationRequested,
+                    (c) => c.requiresWorkerReverification,
                   );
                   final anyNotSubmitted = checks.any(
                     (c) => c.status.toUpperCase() == 'NOT_SUBMITTED',
                   );
 
                   final step1Done =
-                      isLive ||
-                      isAwaitingActivation ||
-                      isVerifiedFallback ||
-                      allApproved;
+                      (isLive ||
+                          isAwaitingActivation ||
+                          isVerifiedFallback ||
+                          allApproved) &&
+                      !anyRejected &&
+                      !anyNotSubmitted;
                   final step1ActionReq =
                       !step1Done && (isActionRequired || anyRejected);
                   final step1Active = !step1Done && !step1ActionReq;
@@ -1191,7 +1364,9 @@ class _VerificationStatusScreenState
                   final step1Desc = step1Done
                       ? 'Completed and verified by operations'
                       : (anyRejected
-                            ? 'Action required: 1 or more documents rejected. Tap to resubmit.'
+                            ? (isLive
+                                  ? 'Action required: post-approval document re-verification requested. Tap to upload.'
+                                  : 'Action required: 1 or more documents need attention. Tap to resubmit.')
                             : (anyNotSubmitted
                                   ? 'Action required: please submit missing documents.'
                                   : 'In progress (typically 24-48 hrs)'));
@@ -1309,7 +1484,7 @@ class _VerificationStatusScreenState
                   builder: (context) {
                     final anyRejected =
                         status?.checks.any(
-                          (c) => c.isRejected || c.isReverificationRequested,
+                          (c) => c.requiresWorkerReverification,
                         ) ??
                         false;
                     final anyNotSubmitted =
@@ -1319,15 +1494,11 @@ class _VerificationStatusScreenState
                         false;
                     final isActionNeeded = isActionRequired || anyRejected;
                     final hasDisqualifiedOnly =
-                        anyRejected &&
-                        (status?.checks
-                                .where(
-                                  (c) =>
-                                      c.isRejected ||
-                                      c.isReverificationRequested,
-                                )
-                                .every((c) => c.terminal) ??
-                            false);
+                        (status?.checks.any(
+                              (c) => c.terminal,
+                            ) ??
+                            false) &&
+                        !anyRejected;
 
                     return Column(
                       children: [
@@ -1645,7 +1816,9 @@ class _CheckDisplayItem {
   final String subtitle;
   final String? remarks;
   final String? rejectionCode;
+  final String? recheckRequestedAt;
   final bool isTerminal;
+  final bool isReverificationRequested;
   final bool canResubmit;
   final bool isNeutralUnavailable;
   final DocumentViewModel? latestDocument;
@@ -1657,7 +1830,9 @@ class _CheckDisplayItem {
     required this.subtitle,
     this.remarks,
     this.rejectionCode,
+    this.recheckRequestedAt,
     this.isTerminal = false,
+    this.isReverificationRequested = false,
     this.canResubmit = false,
     this.isNeutralUnavailable = false,
     this.latestDocument,
@@ -1670,6 +1845,7 @@ class _CheckItemTile extends StatelessWidget {
     required this.subtitle,
     required this.status,
     this.isTerminal = false,
+    this.isReverificationRequested = false,
     this.isNeutralUnavailable = false,
     this.onTap,
     this.onViewDocument,
@@ -1679,6 +1855,7 @@ class _CheckItemTile extends StatelessWidget {
   final String subtitle;
   final String status;
   final bool isTerminal;
+  final bool isReverificationRequested;
   final bool isNeutralUnavailable;
   final VoidCallback? onTap;
   final VoidCallback? onViewDocument;
@@ -1693,14 +1870,15 @@ class _CheckItemTile extends StatelessWidget {
     final isNotSubmitted = normalized == 'NOT_SUBMITTED';
     final isSubmitted = normalized == 'SUBMITTED';
     final isPending = normalized == 'PENDING';
-    final isUnderReview = normalized == 'IN_REVIEW';
     final isRecheck =
+        isReverificationRequested ||
         normalized == 'RECHECK_DUE' ||
         normalized == 'REVERIFICATION_REQUESTED' ||
         normalized == 'RESUBMISSION_REQUIRED' ||
         normalized == 'CHANGES_REQUESTED' ||
         normalized == 'CORRECTION_REQUIRED' ||
         normalized == 'REOPENED';
+    final isUnderReview = normalized == 'IN_REVIEW' && !isRecheck;
     final isPendingBackend =
         normalized == 'PENDING_BACKEND' || isNeutralUnavailable;
 
@@ -1755,10 +1933,10 @@ class _CheckItemTile extends StatelessWidget {
       statusIcon = Icons.schedule_rounded;
       displayLabel = 'Not Submitted';
     } else if (isRecheck) {
-      chipColor = AppColors.warning;
-      chipBg = AppColors.warningLight;
+      chipColor = const Color(0xFF93000A);
+      chipBg = const Color(0xFFFFDAD6);
       statusIcon = Icons.update_rounded;
-      displayLabel = 'Recheck Due';
+      displayLabel = 'Action Required – Re-verification';
     } else {
       chipColor = AppColors.textMuted;
       chipBg = AppColors.borderLight;

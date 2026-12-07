@@ -11,6 +11,7 @@ import 'package:sevanest_worker_app/core/errors/failures.dart';
 import 'package:sevanest_worker_app/core/utils/document_validation_utils.dart';
 import 'package:sevanest_worker_app/core/utils/phone_number_utils.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/features/verification/data/models/verification_status_model.dart';
 import 'package:sevanest_worker_app/features/verification/presentation/widgets/document_preview_helper.dart';
 import 'package:sevanest_worker_app/shared/widgets/responsive_layout.dart';
 
@@ -48,6 +49,9 @@ class _ResubmitDocumentScreenState
   bool _isPdfSelected = false;
 
   bool _isUploading = false;
+  bool _isRefreshingStatus = false;
+  double _uploadProgress = 0.0;
+  String? _uploadStageLabel;
   String? _uploadError;
   String? _uploadedDocumentId;
   bool _isStorageUploaded = false;
@@ -89,8 +93,42 @@ class _ResubmitDocumentScreenState
     super.dispose();
   }
 
+  bool get _isLockedOnCurrentCheck {
+    final liveCheck = ref
+        .read(onboardingStateProvider)
+        .verificationStatus
+        ?.getCheck(widget.checkType);
+    return liveCheck != null && !liveCheck.isActionable;
+  }
+
+  Future<void> _refreshCheckStatus() async {
+    if (_isRefreshingStatus || _isUploading) return;
+    setState(() => _isRefreshingStatus = true);
+    try {
+      await ref.read(onboardingStateProvider.notifier).loadInitialProgress();
+      if (!mounted) return;
+      final refreshedCheck = ref
+          .read(onboardingStateProvider)
+          .verificationStatus
+          ?.getCheck(widget.checkType);
+      setState(() {
+        if (refreshedCheck?.terminal == true) {
+          _isTerminalLocal = true;
+        }
+        if (refreshedCheck != null && refreshedCheck.isActionable) {
+          _uploadError = null;
+        }
+      });
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshingStatus = false);
+      }
+    }
+  }
+
   Future<void> _pickPdf() async {
-    if (_isTerminalLocal || _isUploading) return;
+    if (_isTerminalLocal || _isUploading || _isLockedOnCurrentCheck) return;
     try {
       final picked = await FilePicker.pickFile(
         type: FileType.custom,
@@ -151,7 +189,7 @@ class _ResubmitDocumentScreenState
   }
 
   Future<void> _pickImage(ImageSource source) async {
-    if (_isTerminalLocal || _isUploading) return;
+    if (_isTerminalLocal || _isUploading || _isLockedOnCurrentCheck) return;
     try {
       final picked = await _picker.pickImage(
         source: source,
@@ -219,6 +257,19 @@ class _ResubmitDocumentScreenState
   Future<void> _handleUploadAndSubmit() async {
     if (_isUploading || _isTerminalLocal) return;
 
+    final currentLiveCheck = ref
+        .read(onboardingStateProvider)
+        .verificationStatus
+        ?.getCheck(widget.checkType);
+    if (currentLiveCheck != null && !currentLiveCheck.isActionable) {
+      setState(() {
+        _uploadError = currentLiveCheck.isPendingReview
+            ? 'This check is currently under review and cannot be edited until Operations transitions it to an editable re-verification state.'
+            : 'This check is already approved and does not allow replacement uploads.';
+      });
+      return;
+    }
+
     if (_selectedFileBytes == null || _selectedFileName == null) {
       setState(() {
         _uploadError = 'Upload the required document.';
@@ -271,6 +322,8 @@ class _ResubmitDocumentScreenState
 
     setState(() {
       _isUploading = true;
+      _uploadProgress = 0.15;
+      _uploadStageLabel = 'Preparing upload...';
       _uploadError = null;
       _expiresOnError = null;
     });
@@ -288,6 +341,8 @@ class _ResubmitDocumentScreenState
         if (!mounted) return;
         setState(() {
           _isUploading = false;
+          _uploadProgress = 0.0;
+          _uploadStageLabel = null;
           _uploadError = validation.errorMessage ??
               DocumentValidationUtils.invalidFileContentMessage;
         });
@@ -296,12 +351,24 @@ class _ResubmitDocumentScreenState
       final contentType = validation.contentType!;
 
       if (_uploadedDocumentId == null || !_isStorageUploaded) {
+        if (mounted) {
+          setState(() {
+            _uploadProgress = 0.30;
+            _uploadStageLabel = 'Requesting upload slot...';
+          });
+        }
         final instruction = await repo.requestDocumentUpload(
           checkType: widget.checkType,
           contentType: contentType,
           sizeBytes: bytes.length,
         );
         _uploadedDocumentId = instruction.documentId;
+        if (mounted) {
+          setState(() {
+            _uploadProgress = 0.55;
+            _uploadStageLabel = 'Uploading document...';
+          });
+        }
         await repo.uploadDocumentFile(
           uploadUrl: instruction.uploadUrl,
           httpMethod: instruction.httpMethod,
@@ -315,6 +382,12 @@ class _ResubmitDocumentScreenState
 
       final docId = _uploadedDocumentId!;
       if (!_isUploadConfirmed) {
+        if (mounted) {
+          setState(() {
+            _uploadProgress = 0.78;
+            _uploadStageLabel = 'Confirming upload...';
+          });
+        }
         await repo.confirmDocumentUpload(docId);
         _isUploadConfirmed = true;
       }
@@ -347,6 +420,12 @@ class _ResubmitDocumentScreenState
         }
       }
 
+      if (mounted) {
+        setState(() {
+          _uploadProgress = 0.92;
+          _uploadStageLabel = 'Submitting for admin review...';
+        });
+      }
       await repo.submitCheck(
         widget.checkType,
         documentNumber: documentNumber,
@@ -356,7 +435,12 @@ class _ResubmitDocumentScreenState
       await ref.read(onboardingStateProvider.notifier).loadInitialProgress();
 
       if (!mounted) return;
-      setState(() => _isUploading = false);
+      setState(() {
+        _resetPendingUploadProgress();
+        _isUploading = false;
+        _uploadProgress = 1.0;
+        _uploadStageLabel = null;
+      });
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -471,6 +555,22 @@ class _ResubmitDocumentScreenState
         backgroundColor: Colors.white,
         foregroundColor: AppColors.textHeadline,
         elevation: 0,
+        actions: [
+          IconButton(
+            key: const Key('refreshCheckStatusAppBarButton'),
+            onPressed: _isRefreshingStatus || _isUploading
+                ? null
+                : _refreshCheckStatus,
+            tooltip: 'Refresh Status',
+            icon: _isRefreshingStatus
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded),
+          ),
+        ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
           child: Container(color: AppColors.borderLight, height: 1),
@@ -519,7 +619,7 @@ class _ResubmitDocumentScreenState
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'This verification has been disqualified or closed permanently (${widget.rejectionCode ?? 'DISQUALIFIED'}). Contact SevaNest support for assistance.',
+                              'This verification has been disqualified or closed permanently (${effectiveRejectionCode != null ? CheckViewModel.formatRejectionCode(effectiveRejectionCode) : 'Disqualified'}). Contact SevaNest support for assistance.',
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: Color(0xFF7F1D1D),
@@ -533,6 +633,86 @@ class _ResubmitDocumentScreenState
                   ),
                 ),
                 const SizedBox(height: 24),
+              ],
+
+              // Non-editable Check Status Banner (IN_REVIEW / SUBMITTED / APPROVED)
+              if (!_isTerminalLocal && isLockedByServer) ...[
+                Container(
+                  key: const Key('checkNotEditableBanner'),
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  margin: const EdgeInsets.only(bottom: 18),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFFF59E0B),
+                      width: 1.2,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            liveCheck.isApproved
+                                ? Icons.verified_rounded
+                                : Icons.hourglass_top_rounded,
+                            color: const Color(0xFFB45309),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              liveCheck.isApproved
+                                  ? 'Document Approved — Editing Locked'
+                                  : (liveCheck.status.toUpperCase() ==
+                                            'SUBMITTED'
+                                        ? 'Submitted — Pending Review'
+                                        : 'In Review — Waiting for Re-upload Window'),
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF92400E),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        liveCheck.isApproved
+                            ? 'This document is currently approved by SevaNest Operations.'
+                            : (liveCheck.status.toUpperCase() == 'SUBMITTED'
+                                  ? 'Your updated document has been submitted and is in the Operations review queue.'
+                                  : 'This check is currently IN_REVIEW and is not yet editable. Refresh status after Operations transitions it to an editable re-verification state.'),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF78350F),
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        key: const Key('refreshCheckStatusButton'),
+                        onPressed:
+                            _isRefreshingStatus ? null : _refreshCheckStatus,
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: Text(
+                          _isRefreshingStatus
+                              ? 'Refreshing Status...'
+                              : 'Refresh Status',
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF92400E),
+                          side: const BorderSide(color: Color(0xFFF59E0B)),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
 
               // Reviewer Remarks Banner
@@ -581,7 +761,9 @@ class _ResubmitDocumentScreenState
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: Text(
-                                effectiveRejectionCode,
+                                CheckViewModel.formatRejectionCode(
+                                  effectiveRejectionCode,
+                                ),
                                 style: const TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.bold,
@@ -601,6 +783,17 @@ class _ResubmitDocumentScreenState
                           height: 1.4,
                         ),
                       ),
+                      if (liveCheck?.formattedRecheckDate != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          'Requested on: ${liveCheck!.formattedRecheckDate}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF92400E),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1219,13 +1412,53 @@ class _ResubmitDocumentScreenState
                   ),
                 ],
 
-                const SizedBox(height: 36),
+                if (_isUploading && _uploadStageLabel != null) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    key: const Key('uploadProgressIndicator'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryBgTint,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.primaryAccentPill),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _uploadStageLabel!,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textNavy,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(9999),
+                          child: LinearProgressIndicator(
+                            value: _uploadProgress > 0 ? _uploadProgress : null,
+                            minHeight: 6,
+                            backgroundColor: const Color(0xFFD3E4FE),
+                            valueColor: const AlwaysStoppedAnimation<Color>(
+                              AppColors.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 24),
 
                 // Submit Button
                 ResponsiveButtonBox(
                   minHeight: 50,
                   child: ElevatedButton(
-                    onPressed: _isUploading ? null : _handleUploadAndSubmit,
+                    onPressed: (_isUploading || isLockedByServer)
+                        ? null
+                        : _handleUploadAndSubmit,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primary,
                       foregroundColor: Colors.white,
@@ -1252,11 +1485,14 @@ class _ResubmitDocumentScreenState
                                 ),
                               ),
                               SizedBox(width: 10),
-                              Text(
-                                'Uploading & Submitting...',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
+                              Flexible(
+                                child: Text(
+                                  'Uploading & Submitting...',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                  ),
                                 ),
                               ),
                             ],

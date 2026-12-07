@@ -446,8 +446,10 @@ void main() {
       expect(find.text('Press back again to exit SevaNest.'), findsOneWidget);
 
       // Also verify SupportScreen pushed from Profile renders leading Back icon
+      await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpWidget(
         ProviderScope(
+          key: const ValueKey('support_push_scope'),
           overrides: [
             supportRepositoryProvider.overrideWithValue(_StubSupportRepo()),
             notificationsRepositoryProvider.overrideWithValue(_StubNotificationsRepo()),

@@ -5,6 +5,7 @@ import 'package:sevanest_worker_app/core/constants/app_colors.dart';
 import 'package:sevanest_worker_app/features/active_work/presentation/screens/my_work_screen.dart';
 import 'package:sevanest_worker_app/features/home/presentation/screens/profile_tab_screen.dart';
 import 'package:sevanest_worker_app/features/jobs/presentation/screens/jobs_opportunity_list_screen.dart';
+import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
 import 'package:sevanest_worker_app/features/support/presentation/screens/support_screen.dart';
 
 class WorkerHomeScreen extends ConsumerStatefulWidget {
@@ -64,6 +65,11 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
         _tabHistory.remove(clamped);
         _tabHistory.add(clamped);
       });
+      if (clamped == 0) {
+        ref
+            .read(onboardingStateProvider.notifier)
+            .loadInitialProgress(silent: true);
+      }
     }
   }
 

@@ -17,11 +17,18 @@ class NotificationsRepositoryImpl implements NotificationsRepository {
 
   final ApiClient apiClient;
 
-  // Active in-memory session cache of fetched notifications
+  // Active in-memory session cache of fetched notifications & pagination state
   final List<NotificationItemModel> _inboxCache = [];
+  bool _hasMore = false;
+  int? _totalCount;
+
+  bool get hasMore => _hasMore;
+  int? get totalCount => _totalCount;
 
   void clearCache() {
     _inboxCache.clear();
+    _hasMore = false;
+    _totalCount = null;
   }
 
   @override
@@ -48,20 +55,41 @@ class NotificationsRepositoryImpl implements NotificationsRepository {
             response['data'] ?? response['notifications'] ?? response['items'];
         if (list is List) {
           final parsed = list
+              .whereType<Map>()
               .map(
                 (item) => NotificationItemModel.fromJson(
-                  item as Map<String, dynamic>,
+                  Map<String, dynamic>.from(item),
                 ),
               )
               .toList();
 
-          if (page == 1) {
+          if (page <= 1) {
             _inboxCache.clear();
           }
-          _inboxCache.addAll(parsed);
+          final seenIds = _inboxCache.map((e) => e.id).toSet();
+          for (final item in parsed) {
+            if (seenIds.add(item.id)) {
+              _inboxCache.add(item);
+            }
+          }
+
+          final meta = response['meta'];
+          if (meta is Map) {
+            final total = meta['total'];
+            if (total is num) {
+              _totalCount = total.toInt();
+              _hasMore = _inboxCache.length < _totalCount!;
+            } else {
+              _hasMore = parsed.length >= limit;
+            }
+          } else {
+            _totalCount = null;
+            _hasMore = parsed.length >= limit;
+          }
           return List.unmodifiable(_inboxCache);
         }
       }
+      _hasMore = false;
       return List.unmodifiable(_inboxCache);
     } catch (e, st) {
       developer.log(

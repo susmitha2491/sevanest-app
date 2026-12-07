@@ -68,7 +68,7 @@ class OnboardingWizardState {
     // Also check verificationStatus directly from backend
     final chk = verificationStatus?.getCheck(ct);
     if (chk != null) {
-      if (chk.isRejected || chk.isReverificationRequested) {
+      if (chk.requiresWorkerReverification) {
         return false;
       }
       if (chk.documents.any((d) => d.isUploadedOrSubmitted)) {
@@ -359,7 +359,7 @@ class OnboardingNotifier extends Notifier<OnboardingWizardState> {
               ? latestDoc.fileName!.trim()
               : ((latestDoc == null || sameDocId) ? existing?.fileName : null);
 
-          if (chk.isRejected || chk.isReverificationRequested) {
+          if (chk.requiresWorkerReverification) {
             docs[ct] = KycDocumentItemModel(
               checkType: ct,
               documentType: latestDoc?.documentType ?? existing?.documentType,

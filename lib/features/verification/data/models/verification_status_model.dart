@@ -1,8 +1,28 @@
+class ApplicationRejectionModel {
+  const ApplicationRejectionModel({
+    this.rejectedAt,
+    this.reason,
+  });
+
+  final DateTime? rejectedAt;
+  final String? reason;
+
+  factory ApplicationRejectionModel.fromJson(Map<String, dynamic> json) {
+    return ApplicationRejectionModel(
+      rejectedAt: json['rejectedAt'] != null
+          ? DateTime.tryParse(json['rejectedAt'].toString())
+          : null,
+      reason: json['reason']?.toString().trim(),
+    );
+  }
+}
+
 class VerificationStatusModel {
   const VerificationStatusModel({
     required this.level,
     this.applicationReference,
     this.applicationStatus,
+    this.applicationRejection,
     this.requiredChecks = const [],
     this.checks = const [],
   });
@@ -11,14 +31,21 @@ class VerificationStatusModel {
   final String? applicationReference;
   final String?
   applicationStatus; // 'DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'ACTION_REQUIRED', 'VERIFIED', 'ACTIVE', 'REJECTED'
+  final ApplicationRejectionModel? applicationRejection;
   final List<String> requiredChecks;
   final List<CheckViewModel> checks;
 
   factory VerificationStatusModel.fromJson(Map<String, dynamic> json) {
+    final rawAppRejection = json['applicationRejection'];
     return VerificationStatusModel(
       level: (json['level'] ?? 'NOT_STARTED') as String,
       applicationReference: json['applicationReference'] as String?,
       applicationStatus: json['applicationStatus'] as String?,
+      applicationRejection: rawAppRejection is Map
+          ? ApplicationRejectionModel.fromJson(
+              Map<String, dynamic>.from(rawAppRejection),
+            )
+          : null,
       requiredChecks:
           (json['requiredChecks'] as List<dynamic>?)
               ?.map((e) => e.toString())
@@ -38,11 +65,10 @@ class VerificationStatusModel {
   bool get isActive => applicationStatus?.toUpperCase() == 'ACTIVE';
   bool get isActionRequired =>
       applicationStatus?.toUpperCase() == 'ACTION_REQUIRED';
+  List<CheckViewModel> get actionableReverificationChecks =>
+      checks.where((c) => c.requiresWorkerReverification).toList();
   bool get hasActionableReverification =>
-      isActionRequired ||
-      checks.any(
-        (c) => !c.terminal && (c.isRejected || c.isReverificationRequested),
-      );
+      isActionRequired || actionableReverificationChecks.isNotEmpty;
   bool get isRejectedOverall => applicationStatus?.toUpperCase() == 'REJECTED';
   bool get isUnderReview => applicationStatus?.toUpperCase() == 'UNDER_REVIEW';
   bool get isInProgress => level.toUpperCase() == 'IN_PROGRESS';
@@ -77,6 +103,10 @@ class CheckViewModel {
     this.terminal = false,
     this.maskedDocumentNumber,
     this.documentExpiresOn,
+    this.isRecheckRequestedFlag = false,
+    this.recheckRequestedAt,
+    this.submittedAt,
+    this.reviewedAt,
     this.documents = const [],
   });
 
@@ -91,6 +121,10 @@ class CheckViewModel {
   final bool terminal;
   final String? maskedDocumentNumber;
   final String? documentExpiresOn;
+  final bool isRecheckRequestedFlag;
+  final String? recheckRequestedAt;
+  final DateTime? submittedAt;
+  final DateTime? reviewedAt;
   final List<DocumentViewModel> documents;
 
   static const Set<String> _reverificationStatuses = {
@@ -115,30 +149,114 @@ class CheckViewModel {
   bool get isReverificationRequested =>
       _reverificationStatuses.contains(status.toUpperCase());
 
+  /// Backend POST /admin/verification/checks/{checkId}/recheck moves an APPROVED check
+  /// back to IN_REVIEW (setting `isRecheckRequested: true` and remarks)
+  /// and opens replacement uploads while unclaimed.
+  bool get isExplicitRecheckInReview {
+    if (status.toUpperCase() != 'IN_REVIEW' || terminal) return false;
+    if (isRecheckRequestedFlag) return true;
+    return rejectionCode == null &&
+        (effectiveRemark.isNotEmpty ||
+            (recheckRequestedAt != null &&
+                recheckRequestedAt!.trim().isNotEmpty)) &&
+        !(submittedAt != null &&
+            reviewedAt != null &&
+            submittedAt!.isAfter(reviewedAt!));
+  }
+
+  bool get requiresWorkerReverification =>
+      !terminal &&
+      (isReverificationRequested || isRejected || isExplicitRecheckInReview);
+
   bool get isPendingReview {
     final s = status.toUpperCase();
-    return s == 'SUBMITTED' || s == 'IN_REVIEW' || s == 'PENDING';
+    return s == 'SUBMITTED' ||
+        (s == 'IN_REVIEW' && !isExplicitRecheckInReview) ||
+        s == 'PENDING';
   }
 
   bool get isRecheckDue => isReverificationRequested;
   bool get isNotSubmitted => status.toUpperCase() == 'NOT_SUBMITTED';
   bool get isActionable =>
-      (isRejected || isReverificationRequested || isNotSubmitted) && !terminal;
+      (requiresWorkerReverification || isNotSubmitted) && !terminal;
+  bool get isEditableForResubmission => isActionable;
+
+  static String formatDateLabel(String? rawValue) {
+    final raw = rawValue?.trim();
+    if (raw == null || raw.isEmpty) return '';
+    final dt = DateTime.tryParse(raw);
+    if (dt == null) return raw;
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final local = dt.toLocal();
+    return '${local.day.toString().padLeft(2, '0')} ${months[local.month - 1]} ${local.year}';
+  }
+
+  String? get formattedRecheckDate {
+    final formatted = formatDateLabel(recheckRequestedAt);
+    return formatted.isEmpty ? null : formatted;
+  }
+
+  static String formatRejectionCode(String? code) {
+    final clean = code?.trim();
+    if (clean == null || clean.isEmpty) return '';
+    switch (clean.toUpperCase()) {
+      case 'BLURRY_IMAGE':
+        return 'Blurry Image';
+      case 'DOCUMENT_EXPIRED':
+        return 'Document Expired';
+      case 'NAME_MISMATCH':
+        return 'Name Mismatch';
+      case 'INCOMPLETE_DOCUMENT':
+        return 'Incomplete Document';
+      case 'INVALID_DOCUMENT_TYPE':
+        return 'Invalid Document Type';
+      case 'SUSPECTED_TAMPERING':
+        return 'Suspected Tampering';
+      case 'UNVERIFIABLE_REFERENCE':
+        return 'Unverifiable Reference';
+      case 'CRIMINAL_RECORD_DISQUALIFIED':
+        return 'Criminal Record Disqualified';
+      case 'OTHER':
+        return 'Other';
+      default:
+        return clean
+            .split('_')
+            .where((w) => w.isNotEmpty)
+            .map((w) => w[0].toUpperCase() + w.substring(1).toLowerCase())
+            .join(' ');
+    }
+  }
 
   String get effectiveRemark {
-    if (rejectionMessage != null && rejectionMessage!.trim().isNotEmpty) {
-      return rejectionMessage!.trim();
-    }
+    String customRemark = '';
     if (remarks is String) {
-      return (remarks as String).trim();
-    }
-    if (remarks is Map) {
+      customRemark = (remarks as String).trim();
+    } else if (remarks is Map) {
       final map = remarks as Map;
       final val =
           map['reason'] ?? map['message'] ?? map['note'] ?? map['remark'];
-      if (val != null) return val.toString().trim();
+      if (val != null) customRemark = val.toString().trim();
+    } else if (remarks != null) {
+      customRemark = remarks.toString().trim();
     }
-    return remarks?.toString().trim() ?? '';
+    if (customRemark.isNotEmpty) return customRemark;
+    if (rejectionMessage != null && rejectionMessage!.trim().isNotEmpty) {
+      return rejectionMessage!.trim();
+    }
+    return '';
   }
 
   /// Returns the latest active/uploaded document when multiple versions exist.
@@ -186,7 +304,9 @@ class CheckViewModel {
   String get displayStatus {
     final s = status.toUpperCase();
     if (_reverificationStatuses.contains(s)) {
-      return s == 'RECHECK_DUE' ? 'Re-check Due' : 'Re-verification Requested';
+      return s == 'RECHECK_DUE'
+          ? 'Re-check Due'
+          : 'Action Required – Re-verification';
     }
     switch (s) {
       case 'APPROVED':
@@ -227,6 +347,19 @@ class CheckViewModel {
       maskedDocumentNumber: json['maskedDocumentNumber'] as String?,
       documentExpiresOn:
           (json['documentExpiresOn'] ?? json['expiresAt']) as String?,
+      isRecheckRequestedFlag: json['isRecheckRequested'] as bool? ?? false,
+      recheckRequestedAt:
+          (json['recheckRequestedAt'] ??
+                  json['recheckAt'] ??
+                  json['reverificationRequestedAt'] ??
+                  json['requestedAt'])
+              ?.toString(),
+      submittedAt: json['submittedAt'] != null
+          ? DateTime.tryParse(json['submittedAt'].toString())
+          : null,
+      reviewedAt: json['reviewedAt'] != null
+          ? DateTime.tryParse(json['reviewedAt'].toString())
+          : null,
       documents:
           rawDocs
               ?.whereType<Map>()

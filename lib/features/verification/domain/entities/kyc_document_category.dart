@@ -118,6 +118,32 @@ class KycCategoryConfig {
     ),
   ];
 
+  /// Looks up a matching [KycCategoryConfig] from any checkType or alias.
+  static KycCategoryConfig? findByCheckType(String? rawCheckType) {
+    final norm = rawCheckType?.trim().toUpperCase();
+    if (norm == null || norm.isEmpty) return null;
+    for (final cat in all) {
+      if (cat.checkType.toUpperCase() == norm ||
+          cat.aliases.any((a) => a.toUpperCase() == norm)) {
+        return cat;
+      }
+    }
+    return null;
+  }
+
+  /// Resolves a human-friendly document name for any checkType / alias.
+  static String displayTitleForCheckType(String? rawCheckType) {
+    final match = findByCheckType(rawCheckType);
+    if (match != null) return match.title;
+    final clean = rawCheckType?.trim() ?? '';
+    if (clean.isEmpty) return 'Verification Document';
+    return clean
+        .split('_')
+        .where((s) => s.isNotEmpty)
+        .map((s) => '${s[0].toUpperCase()}${s.substring(1).toLowerCase()}')
+        .join(' ');
+  }
+
   /// Resolves dynamic subtitle based on live profile data (e.g. city or experience years).
   String resolvedSubtitle({
     WorkerProfileModel? profile,
@@ -193,10 +219,12 @@ class KycCategoryConfig {
     }
 
     // 2. If backend explicitly rejected, requested action, or reopened for re-verification
-    if (matchedCheck != null &&
-        (matchedCheck.isRejected || matchedCheck.isReverificationRequested)) {
+    if (matchedCheck != null && matchedCheck.requiresWorkerReverification) {
       final isTerminal = matchedCheck.terminal;
-      final defaultMsg = matchedCheck.isReverificationRequested
+      final isReverify =
+          matchedCheck.isReverificationRequested ||
+          matchedCheck.isExplicitRecheckInReview;
+      final defaultMsg = isReverify
           ? 'Re-verification requested. Please upload an updated document.'
           : 'Correction requested';
       final remarks = matchedCheck.effectiveRemark.isNotEmpty
@@ -206,8 +234,8 @@ class KycCategoryConfig {
         rawStatus: rawServerStatus ?? 'ACTION_REQUIRED',
         statusLabel: isTerminal
             ? 'Disqualified'
-            : (rawServerStatus == 'RECHECK_DUE'
-                ? 'Recheck Due'
+            : (isReverify
+                ? 'Action Required – Re-verification'
                 : 'Action Needed'),
         textColor: const Color(0xFF93000A),
         backgroundColor: const Color(0xFFFFDAD6),
@@ -216,7 +244,9 @@ class KycCategoryConfig {
             : 'Reviewer Remark: $remarks',
         remarks: remarks,
         rejectionCode: matchedCheck.rejectionCode,
+        recheckRequestedAt: matchedCheck.formattedRecheckDate,
         isTerminal: isTerminal,
+        isReverificationRequested: isReverify && !isTerminal,
         latestDocument: latestDoc,
         isVerified: false,
         isActionRequired: !isTerminal,
@@ -412,7 +442,9 @@ class KycCategoryStatus {
     required this.descriptionText,
     this.remarks,
     this.rejectionCode,
+    this.recheckRequestedAt,
     this.isTerminal = false,
+    this.isReverificationRequested = false,
     this.latestDocument,
     required this.isVerified,
     required this.isActionRequired,
@@ -427,7 +459,9 @@ class KycCategoryStatus {
   final String descriptionText;
   final String? remarks;
   final String? rejectionCode;
+  final String? recheckRequestedAt;
   final bool isTerminal;
+  final bool isReverificationRequested;
   final DocumentViewModel? latestDocument;
   final bool isVerified;
   final bool isActionRequired;

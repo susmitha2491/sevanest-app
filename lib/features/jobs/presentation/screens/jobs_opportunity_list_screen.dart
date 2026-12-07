@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/app/route_names.dart';
@@ -11,6 +13,7 @@ import 'package:sevanest_worker_app/features/jobs/presentation/screens/job_requi
 import 'package:sevanest_worker_app/features/jobs/presentation/state/jobs_state.dart';
 import 'package:sevanest_worker_app/features/notifications/presentation/state/notifications_state.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/features/verification/data/models/verification_status_model.dart';
 
 class JobsOpportunityListScreen extends ConsumerStatefulWidget {
   const JobsOpportunityListScreen({super.key});
@@ -21,15 +24,60 @@ class JobsOpportunityListScreen extends ConsumerStatefulWidget {
 }
 
 class _JobsOpportunityListScreenState
-    extends ConsumerState<JobsOpportunityListScreen> {
+    extends ConsumerState<JobsOpportunityListScreen>
+    with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ref.read(jobsStateProvider.notifier).loadOpportunities();
-      ref.read(notificationsStateProvider.notifier).refreshUnreadCount();
+      _refreshDashboardData();
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _refreshDashboardData(silentVerification: true);
+    }
+  }
+
+  Future<void> _refreshDashboardData({bool silentVerification = true}) async {
+    await Future.wait([
+      ref.read(jobsStateProvider.notifier).loadOpportunities(),
+      ref
+          .read(onboardingStateProvider.notifier)
+          .loadInitialProgress(silent: silentVerification),
+      ref.read(notificationsStateProvider.notifier).refreshUnreadCount(),
+    ]);
+  }
+
+  Future<void> _openCheckResubmission(CheckViewModel check) async {
+    await Navigator.of(context).pushNamed(
+      RouteNames.resubmitDocument,
+      arguments: <String, dynamic>{
+        'checkType': check.checkType,
+        'checkTitle': check.displayCheckType,
+        'reviewerRemarks': check.effectiveRemark,
+        'rejectionCode': check.rejectionCode,
+        'isTerminal': check.terminal,
+      },
+    );
+    if (mounted) {
+      await Future.wait([
+        ref
+            .read(onboardingStateProvider.notifier)
+            .loadInitialProgress(silent: true),
+        ref.read(notificationsStateProvider.notifier).refreshUnreadCount(),
+      ]);
+    }
   }
 
   Future<void> _handleBookingAssistanceCall() async {
@@ -330,14 +378,15 @@ class _JobsOpportunityListScreenState
     final unreadCount = ref.watch(
       notificationsStateProvider.select((s) => s.unreadCount),
     );
+    final reopenedChecks =
+        obState.verificationStatus?.actionableReverificationChecks ?? const [];
 
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
         child: RefreshIndicator(
           color: AppColors.primary,
-          onRefresh: () =>
-              ref.read(jobsStateProvider.notifier).loadOpportunities(),
+          onRefresh: () => _refreshDashboardData(silentVerification: true),
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.symmetric(
@@ -447,9 +496,14 @@ class _JobsOpportunityListScreenState
                         ),
                       ),
                       tooltip: 'Notifications',
-                      onPressed: () => Navigator.of(
-                        context,
-                      ).pushNamed(RouteNames.notifications),
+                      onPressed: () async {
+                        await Navigator.of(
+                          context,
+                        ).pushNamed(RouteNames.notifications);
+                        if (mounted) {
+                          unawaited(_refreshDashboardData(silentVerification: true));
+                        }
+                      },
                     ),
                   ],
                 ),
@@ -498,6 +552,169 @@ class _JobsOpportunityListScreenState
                   ],
                 ),
                 const SizedBox(height: 16),
+
+                if (reopenedChecks.isNotEmpty) ...[
+                  Builder(
+                    builder: (context) {
+                      final primary = reopenedChecks.first;
+                      final docTitle = primary.displayCheckType;
+                      final remarks = primary.effectiveRemark.trim();
+                      final reqDate = primary.formattedRecheckDate;
+                      return Container(
+                        key: const Key('jobsReverificationBanner'),
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFBEB),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFFF59E0B)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(
+                                  Icons.assignment_late_outlined,
+                                  color: Color(0xFFB45309),
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          const Expanded(
+                                            child: Text(
+                                              'Document Re-verification Required',
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.bold,
+                                                color: Color(0xFF92400E),
+                                              ),
+                                            ),
+                                          ),
+                                          if (reopenedChecks.length > 1)
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 7,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFFFEF3C7),
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                '${reopenedChecks.length} Documents',
+                                                style: const TextStyle(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: Color(0xFF92400E),
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        reopenedChecks.length == 1
+                                            ? 'Your $docTitle requires an updated submission.'
+                                            : '${reopenedChecks.length} documents require an updated submission.',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w500,
+                                          color: Color(0xFF78350F),
+                                        ),
+                                      ),
+                                      if (remarks.isNotEmpty &&
+                                          reopenedChecks.length == 1) ...[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          'Remarks: $remarks',
+                                          style: const TextStyle(
+                                            fontSize: 11.5,
+                                            color: Color(0xFF78350F),
+                                          ),
+                                        ),
+                                      ],
+                                      if (reqDate != null &&
+                                          reqDate.isNotEmpty) ...[
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          'Requested: $reqDate',
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFF92400E),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            if (reopenedChecks.length == 1)
+                              SizedBox(
+                                width: double.infinity,
+                                child: ElevatedButton.icon(
+                                  key: Key(
+                                    'jobsReverifyAction_${primary.checkType}',
+                                  ),
+                                  onPressed: () =>
+                                      _openCheckResubmission(primary),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFFB45309),
+                                    foregroundColor: Colors.white,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.upload_file_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text('Upload / Resubmit $docTitle'),
+                                ),
+                              )
+                            else
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: reopenedChecks.map((chk) {
+                                  return OutlinedButton.icon(
+                                    key: Key(
+                                      'jobsReverifyAction_${chk.checkType}',
+                                    ),
+                                    onPressed: () =>
+                                        _openCheckResubmission(chk),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFF92400E),
+                                      side: const BorderSide(
+                                        color: Color(0xFFF59E0B),
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.upload_file_rounded,
+                                      size: 14,
+                                    ),
+                                    label: Text(chk.displayCheckType),
+                                  );
+                                }).toList(),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ],
 
                 // Category Filter Tabs (Real Dynamic Record Driven Counts)
                 SingleChildScrollView(

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
 import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/features/verification/data/models/verification_status_model.dart';
 import 'package:sevanest_worker_app/features/verification/domain/entities/kyc_document_category.dart';
 import 'package:sevanest_worker_app/features/verification/presentation/screens/resubmit_document_screen.dart';
 import 'package:sevanest_worker_app/features/verification/presentation/widgets/document_preview_helper.dart';
@@ -293,16 +294,44 @@ class _DocumentsVerificationScreenState
                             size: 20,
                           ),
                           const SizedBox(width: 8),
-                          const Text(
-                            'Correction Requested by Verifier',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF93000A),
+                          Expanded(
+                            child: Text(
+                              actionItem.status.isReverificationRequested
+                                  ? 'Action Required – Re-verification (${actionItem.config.title})'
+                                  : 'Correction Requested by Verifier',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF93000A),
+                              ),
                             ),
                           ),
                         ],
                       ),
+                      if (actionItem.status.rejectionCode != null &&
+                          actionItem.status.rejectionCode!
+                              .trim()
+                              .isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFF1F2),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            'Reason: ${CheckViewModel.formatRejectionCode(actionItem.status.rejectionCode)}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF93000A),
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 6),
                       Text(
                         actionItem.status.remarks ??
@@ -313,6 +342,19 @@ class _DocumentsVerificationScreenState
                           height: 1.3,
                         ),
                       ),
+                      if (actionItem.status.recheckRequestedAt != null &&
+                          actionItem.status.recheckRequestedAt!
+                              .isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Requested: ${actionItem.status.recheckRequestedAt}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF93000A),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       SizedBox(
                         width: double.infinity,
@@ -443,6 +485,19 @@ class _DocumentsVerificationScreenState
                                   fontWeight: FontWeight.w500,
                                 ),
                               ),
+                              if (item.status.rejectionCode != null &&
+                                  item.status.rejectionCode!.trim().isNotEmpty &&
+                                  (isActionNeeded || item.status.isTerminal)) ...[
+                                const SizedBox(height: 3),
+                                Text(
+                                  'Category: ${CheckViewModel.formatRejectionCode(item.status.rejectionCode)}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF93000A),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 2),
                               Text(
                                 item.status.descriptionText,
@@ -455,6 +510,19 @@ class _DocumentsVerificationScreenState
                                           : AppColors.textMuted),
                                 ),
                               ),
+                              if (item.status.recheckRequestedAt != null &&
+                                  item.status.recheckRequestedAt!
+                                      .isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Requested: ${item.status.recheckRequestedAt}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF93000A),
+                                  ),
+                                ),
+                              ],
                               if (item.status.latestDocument != null) ...[
                                 const SizedBox(height: 6),
                                 Row(

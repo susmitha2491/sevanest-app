@@ -16,6 +16,9 @@ import 'package:sevanest_worker_app/features/auth/presentation/state/auth_state.
 import 'package:sevanest_worker_app/features/notifications/data/models/notification_model.dart';
 import 'package:sevanest_worker_app/features/notifications/data/repositories/notifications_repository_impl.dart';
 import 'package:sevanest_worker_app/features/notifications/presentation/state/notifications_state.dart';
+import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/features/verification/data/models/verification_status_model.dart';
+import 'package:sevanest_worker_app/features/verification/domain/entities/kyc_document_category.dart';
 import 'package:sevanest_worker_app/firebase_options.dart';
 
 final FlutterLocalNotificationsPlugin _local =
@@ -166,19 +169,250 @@ Future<void> markPushNotificationRead(String notificationId) async {
   }
 }
 
-/// Navigates to target screen using routeType and routeId from push data.
-void navigateToTargetScreen(String? routeType, String? routeId) {
-  if (routeType == null || routeType.isEmpty) {
-    AppRouter.navigatorKey.currentState?.pushNamed(RouteNames.notifications);
+/// Stores an initial push notification tap received before Navigator mounts (terminated app launch).
+Map<String, dynamic>? _pendingNotificationTapPayload;
+bool _topLevelPushListenersAttached = false;
+String? _lastHandledTapNotifId;
+DateTime? _lastHandledTapAt;
+
+@visibleForTesting
+Map<String, dynamic>? get pendingNotificationTapPayloadForTesting =>
+    _pendingNotificationTapPayload;
+
+@visibleForTesting
+void clearPendingNotificationTapForTesting() {
+  _pendingNotificationTapPayload = null;
+}
+
+/// Consumes any deferred notification tap after Splash / Auth bootstrap has mounted Home.
+Future<void> consumePendingNotificationTap() async {
+  final pending = _pendingNotificationTapPayload;
+  if (pending == null) return;
+  if (AppRouter.navigatorKey.currentState == null) return;
+  _pendingNotificationTapPayload = null;
+  await handleNotificationPayloadTapAsync(pending);
+}
+
+bool _isVerificationNotificationToken(String token) {
+  final upper = token.toUpperCase().trim();
+  if (upper.isEmpty) return false;
+  return upper.contains('VERIF') ||
+      upper.contains('RECHECK') ||
+      upper.contains('RESUBMIT') ||
+      upper.contains('REOPEN') ||
+      upper.contains('DOCUMENT_REJECT') ||
+      upper.contains('DOCUMENTS_SUBMITTED') ||
+      upper.contains('CHECK_') ||
+      upper.contains('CHECKS_') ||
+      upper.contains('CORRECTION') ||
+      upper.contains('APPLICATION_') ||
+      upper.contains('WORKER_ACTIVAT') ||
+      upper.contains('WORKER_REJECT') ||
+      upper.contains('SIGN_OFF') ||
+      upper.contains('SIGNED_OFF') ||
+      upper.contains('REVIEW_STARTED') ||
+      upper.contains('ADDITIONAL_') ||
+      upper.contains('INFO_REQUESTED') ||
+      upper.contains('EXPIR') ||
+      upper.contains('REMIND') ||
+      upper == 'DOCUMENTS' ||
+      upper == 'KYC' ||
+      upper == 'ACTION_REQUIRED' ||
+      upper == 'CHECK' ||
+      upper == 'DOCUMENT';
+}
+
+bool _isActionableVerificationToken(String upperToken) {
+  if (upperToken.contains('APPLICATION_REJECT') ||
+      upperToken.contains('WORKER_REJECT')) {
+    return false;
+  }
+  return upperToken.contains('REVERIF') ||
+      upperToken.contains('RECHECK') ||
+      upperToken.contains('RESUBMIT') ||
+      upperToken.contains('REOPEN') ||
+      upperToken.contains('ACTION_REQUIRED') ||
+      upperToken.contains('CORRECTION') ||
+      upperToken.contains('ADDITIONAL_') ||
+      upperToken.contains('INFO_REQUESTED') ||
+      upperToken.contains('EXPIR') ||
+      upperToken.contains('REMIND') ||
+      upperToken.contains('REJECT');
+}
+
+/// Navigates to the specific reopened/rejected document upload screen when resolvable,
+/// or routes informational/application-level notifications to Verification Status or Jobs.
+Future<void> openNotificationTarget({
+  NavigatorState? navigator,
+  ProviderContainer? container,
+  String? routeType,
+  String? routeId,
+  String? checkType,
+  String? checkId,
+  String? remarks,
+  String? rejectionCode,
+  bool? isActionableEvent,
+  String? explicitRoute,
+}) async {
+  final nav = navigator ?? AppRouter.navigatorKey.currentState;
+  if (nav == null) return;
+
+  final type = (routeType ?? '').toUpperCase().trim();
+  if (type == 'WORKER_ACTIVATED' || type.contains('APPLICATION_APPROVED')) {
+    ProviderContainer? effectiveContainer = container;
+    if (effectiveContainer == null) {
+      try {
+        effectiveContainer = ProviderScope.containerOf(nav.context, listen: false);
+      } catch (_) {}
+    }
+    if (effectiveContainer != null) {
+      unawaited(
+        effectiveContainer
+            .read(onboardingStateProvider.notifier)
+            .loadInitialProgress(silent: true),
+      );
+    }
+    await nav.pushNamed(RouteNames.jobs);
     return;
   }
 
-  final type = routeType.toUpperCase().trim();
+  if (explicitRoute != null &&
+      explicitRoute.isNotEmpty &&
+      explicitRoute != RouteNames.verificationStatus &&
+      explicitRoute != RouteNames.documents &&
+      explicitRoute != RouteNames.resubmitDocument) {
+    nav.pushNamed(explicitRoute, arguments: routeId);
+    return;
+  }
+
+  final isVerification = explicitRoute == RouteNames.resubmitDocument ||
+      explicitRoute == RouteNames.verificationStatus ||
+      explicitRoute == RouteNames.documents ||
+      _isVerificationNotificationToken(type) ||
+      (checkType != null && checkType.trim().isNotEmpty) ||
+      (checkId != null && checkId.trim().isNotEmpty);
+
+  if (isVerification) {
+    ProviderContainer? effectiveContainer = container;
+    if (effectiveContainer == null) {
+      try {
+        effectiveContainer = ProviderScope.containerOf(nav.context, listen: false);
+      } catch (_) {}
+    }
+
+    OnboardingWizardState? obState;
+    if (effectiveContainer != null) {
+      var loaded = effectiveContainer.read(onboardingStateProvider);
+      if (loaded.verificationStatus == null) {
+        try {
+          await effectiveContainer
+              .read(onboardingStateProvider.notifier)
+              .loadInitialProgress(silent: true);
+          loaded = effectiveContainer.read(onboardingStateProvider);
+        } catch (_) {}
+      }
+      obState = loaded;
+    }
+
+    final checks = obState?.verificationStatus?.checks ?? const <CheckViewModel>[];
+    CheckViewModel? matchedCheck;
+    final cleanCheckId = checkId?.trim();
+    if (cleanCheckId != null && cleanCheckId.isNotEmpty) {
+      for (final c in checks) {
+        if (c.id == cleanCheckId) {
+          matchedCheck = c;
+          break;
+        }
+      }
+    }
+
+    final explicitCategory = KycCategoryConfig.findByCheckType(checkType) ??
+        KycCategoryConfig.findByCheckType(routeId);
+    if (matchedCheck == null && explicitCategory != null) {
+      for (final alias in explicitCategory.aliases) {
+        final found = checks
+            .where((c) => c.checkType.toUpperCase() == alias.toUpperCase())
+            .firstOrNull;
+        if (found != null) {
+          matchedCheck = found;
+          break;
+        }
+      }
+    }
+
+    if (matchedCheck == null && checks.isNotEmpty) {
+      final reopened = checks
+          .where((c) => c.requiresWorkerReverification)
+          .toList();
+      if (reopened.length == 1) {
+        matchedCheck = reopened.first;
+      }
+    }
+
+    final resolvedCheckType = matchedCheck?.checkType ??
+        explicitCategory?.checkType ??
+        (checkType != null && checkType.trim().isNotEmpty
+            ? checkType.trim().toUpperCase()
+            : null);
+
+    final shouldOpenCorrection =
+        isActionableEvent ?? _isActionableVerificationToken(type);
+    final checkAllowsUpload = matchedCheck == null ||
+        matchedCheck.requiresWorkerReverification ||
+        !matchedCheck.isApproved;
+
+    if (shouldOpenCorrection &&
+        resolvedCheckType != null &&
+        checkAllowsUpload) {
+      final resolvedRemarks =
+          (matchedCheck != null && matchedCheck.effectiveRemark.isNotEmpty)
+              ? matchedCheck.effectiveRemark
+              : remarks;
+      await nav.pushNamed(
+        RouteNames.resubmitDocument,
+        arguments: <String, dynamic>{
+          'checkType': resolvedCheckType,
+          'checkTitle': KycCategoryConfig.displayTitleForCheckType(resolvedCheckType),
+          'reviewerRemarks': resolvedRemarks,
+          'rejectionCode': matchedCheck?.rejectionCode ?? rejectionCode,
+          'isTerminal': matchedCheck?.terminal ?? false,
+        },
+      );
+      if (effectiveContainer != null) {
+        unawaited(
+          effectiveContainer
+              .read(onboardingStateProvider.notifier)
+              .loadInitialProgress(silent: true),
+        );
+      }
+      return;
+    }
+
+    final fallback = (explicitRoute == RouteNames.resubmitDocument ||
+            explicitRoute == null ||
+            explicitRoute.isEmpty)
+        ? ((type == 'DOCUMENT_REJECTED' || type == 'DOCUMENTS' || type == 'KYC')
+            ? RouteNames.documents
+            : RouteNames.verificationStatus)
+        : explicitRoute;
+    await nav.pushNamed(fallback);
+    if (effectiveContainer != null) {
+      unawaited(
+        effectiveContainer
+            .read(onboardingStateProvider.notifier)
+            .loadInitialProgress(silent: true),
+      );
+    }
+    return;
+  }
+
+  if (routeType == null || routeType.isEmpty) {
+    nav.pushNamed(RouteNames.notifications);
+    return;
+  }
+
   if (routeType.startsWith('/')) {
-    AppRouter.navigatorKey.currentState?.pushNamed(
-      routeType,
-      arguments: routeId,
-    );
+    nav.pushNamed(routeType, arguments: routeId);
     return;
   }
 
@@ -189,12 +423,9 @@ void navigateToTargetScreen(String? routeType, String? routeId) {
     case 'NEW_JOB':
     case 'JOB_OPPORTUNITY':
       if (routeId != null && routeId.isNotEmpty) {
-        AppRouter.navigatorKey.currentState?.pushNamed(
-          RouteNames.jobDetail,
-          arguments: routeId,
-        );
+        nav.pushNamed(RouteNames.jobDetail, arguments: routeId);
       } else {
-        AppRouter.navigatorKey.currentState?.pushNamed(RouteNames.jobs);
+        nav.pushNamed(RouteNames.jobs);
       }
       break;
 
@@ -205,14 +436,9 @@ void navigateToTargetScreen(String? routeType, String? routeId) {
     case 'INTERVIEW_REQUESTS':
     case 'INTERVIEW_SCHEDULED':
       if (routeId != null && routeId.isNotEmpty) {
-        AppRouter.navigatorKey.currentState?.pushNamed(
-          RouteNames.interviewDetail,
-          arguments: routeId,
-        );
+        nav.pushNamed(RouteNames.interviewDetail, arguments: routeId);
       } else {
-        AppRouter.navigatorKey.currentState?.pushNamed(
-          RouteNames.interviewRequests,
-        );
+        nav.pushNamed(RouteNames.interviewRequests);
       }
       break;
 
@@ -222,56 +448,28 @@ void navigateToTargetScreen(String? routeType, String? routeId) {
     case 'WORKER_ACCEPTED':
     case 'BOOKING_ACCEPTED':
     case 'BOOKING_CONFIRMED':
-      AppRouter.navigatorKey.currentState?.pushNamed(
-        RouteNames.activeWork,
-        arguments: routeId,
-      );
+      nav.pushNamed(RouteNames.activeWork, arguments: routeId);
       break;
 
     case 'CONFIRMED_BOOKING':
-      AppRouter.navigatorKey.currentState?.pushNamed(
-        RouteNames.confirmedBooking,
-        arguments: routeId,
-      );
+      nav.pushNamed(RouteNames.confirmedBooking, arguments: routeId);
       break;
 
     case 'ATTENDANCE':
-      AppRouter.navigatorKey.currentState?.pushNamed(RouteNames.attendance);
-      break;
-
-    case 'DOCUMENT_REJECTED':
-    case 'DOCUMENTS':
-    case 'KYC':
-      AppRouter.navigatorKey.currentState?.pushNamed(RouteNames.documents);
-      break;
-
-    case 'VERIFICATION':
-    case 'VERIFICATION_REJECTED':
-    case 'VERIFICATION_APPROVED':
-    case 'REVERIFICATION':
-    case 'REVERIFICATION_REQUESTED':
-    case 'REVERIFY':
-    case 'RECHECK_DUE':
-    case 'CHECK_REOPENED':
-    case 'RESUBMISSION_REQUIRED':
-    case 'ACTION_REQUIRED':
-    case 'WORKER_VERIFIED':
-      AppRouter.navigatorKey.currentState?.pushNamed(
-        RouteNames.verificationStatus,
-      );
+      nav.pushNamed(RouteNames.attendance);
       break;
 
     case 'WORKER_ACTIVATED':
-      AppRouter.navigatorKey.currentState?.pushNamed(RouteNames.jobs);
+      nav.pushNamed(RouteNames.jobs);
       break;
 
     case 'PAYMENT':
     case 'EARNINGS':
-      AppRouter.navigatorKey.currentState?.pushNamed(RouteNames.earnings);
+      nav.pushNamed(RouteNames.earnings);
       break;
 
     case 'WALLET':
-      AppRouter.navigatorKey.currentState?.pushNamed(RouteNames.wallet);
+      nav.pushNamed(RouteNames.wallet);
       break;
 
     case 'SUPPORT':
@@ -280,12 +478,9 @@ void navigateToTargetScreen(String? routeType, String? routeId) {
     case 'TICKET':
     case 'TICKET_REPLY':
       if (routeId != null && routeId.isNotEmpty) {
-        AppRouter.navigatorKey.currentState?.pushNamed(
-          RouteNames.supportTicketDetail,
-          arguments: routeId,
-        );
+        nav.pushNamed(RouteNames.supportTicketDetail, arguments: routeId);
       } else {
-        AppRouter.navigatorKey.currentState?.pushNamed(RouteNames.support);
+        nav.pushNamed(RouteNames.support);
       }
       break;
 
@@ -298,49 +493,87 @@ void navigateToTargetScreen(String? routeType, String? routeId) {
     case 'ANNOUNCEMENT':
     case 'ALERT':
       if (routeId != null && routeId.isNotEmpty && type == 'MESSAGE') {
-        AppRouter.navigatorKey.currentState?.pushNamed(
-          RouteNames.supportTicketDetail,
-          arguments: routeId,
-        );
+        nav.pushNamed(RouteNames.supportTicketDetail, arguments: routeId);
       } else {
-        AppRouter.navigatorKey.currentState?.pushNamed(
-          RouteNames.notifications,
-        );
+        nav.pushNamed(RouteNames.notifications);
       }
       break;
 
     case 'RATING':
     case 'RATINGS':
-      AppRouter.navigatorKey.currentState?.pushNamed(RouteNames.ratings);
+      nav.pushNamed(RouteNames.ratings);
       break;
 
     default:
-      AppRouter.navigatorKey.currentState?.pushNamed(RouteNames.notifications);
+      nav.pushNamed(RouteNames.notifications);
       break;
   }
 }
 
-/// Handles notification payload click/tap.
-void handleNotificationPayloadTap(Map<String, dynamic> data) {
-  final notificationId = data['notificationId'] ?? data['id'];
-  if (notificationId != null) {
-    final idStr = notificationId.toString();
-    unawaited(acknowledgePushNotification(idStr, eventType: 'TAPPED'));
-    unawaited(markPushNotificationRead(idStr));
+/// Navigates to target screen using routeType and routeId from push data.
+void navigateToTargetScreen(String? routeType, String? routeId) {
+  unawaited(openNotificationTarget(routeType: routeType, routeId: routeId));
+}
+
+/// Handles notification payload click/tap (foreground/background/terminated).
+Future<void> handleNotificationPayloadTapAsync(Map<String, dynamic> data) async {
+  if (AppRouter.navigatorKey.currentState == null) {
+    _pendingNotificationTapPayload = Map<String, dynamic>.from(data);
+    return;
+  }
+
+  final parsed = NotificationItemModel.fromJson(data);
+  final rawNotifId = data['notificationId'] ?? data['id'];
+  final idStr = rawNotifId?.toString();
+  final dedupeKey = (idStr != null && idStr.isNotEmpty)
+      ? idStr
+      : '${parsed.category}|${parsed.checkId ?? ''}|${parsed.checkType ?? ''}|${parsed.targetId ?? ''}';
+  final now = DateTime.now();
+  if (_lastHandledTapNotifId == dedupeKey &&
+      _lastHandledTapAt != null &&
+      now.difference(_lastHandledTapAt!) < const Duration(seconds: 2)) {
+    return;
+  }
+  _lastHandledTapNotifId = dedupeKey;
+  _lastHandledTapAt = now;
+  if (idStr != null && idStr.isNotEmpty) {
+    final activeService = activeFcmServiceInstance;
+    if (activeService != null) {
+      unawaited(activeService.markNotificationReadAndAck(idStr));
+    } else {
+      unawaited(acknowledgePushNotification(idStr, eventType: 'TAPPED'));
+      unawaited(markPushNotificationRead(idStr));
+    }
   }
 
   final routeType =
       data['routeType']?.toString() ??
+      data['event']?.toString() ??
+      data['eventType']?.toString() ??
       data['type']?.toString() ??
       data['category']?.toString() ??
-      data['eventType']?.toString() ??
-      data['route']?.toString();
+      (data['route'] is String ? data['route']?.toString() : null);
   final routeId =
+      parsed.targetId ??
       data['routeId']?.toString() ??
       data['targetId']?.toString() ??
       data['id']?.toString();
 
-  navigateToTargetScreen(routeType, routeId);
+  await openNotificationTarget(
+    routeType: routeType,
+    routeId: routeId,
+    checkType: parsed.checkType,
+    checkId: parsed.checkId,
+    remarks: parsed.remarks,
+    rejectionCode: parsed.rejectionCode,
+    isActionableEvent: parsed.isActionableCorrectionEvent,
+    explicitRoute: parsed.deepLinkRoute,
+  );
+}
+
+/// Handles notification payload click/tap synchronously.
+void handleNotificationPayloadTap(Map<String, dynamic> data) {
+  unawaited(handleNotificationPayloadTapAsync(data));
 }
 
 /// Initializes Firebase, push notifications, local notifications channel, and listeners.
@@ -454,10 +687,19 @@ Future<void> initPush() async {
       );
 
       if (defaultTargetPlatform == TargetPlatform.android) {
-        final title =
-            m.notification?.title ?? m.data['title'] ?? m.data['heading'];
-        final body =
-            m.notification?.body ?? m.data['body'] ?? m.data['message'];
+        final parsed = NotificationItemModel.fromJson({
+          ...m.data,
+          if (m.notification?.title != null) 'title': m.notification!.title,
+          if (m.notification?.body != null) 'body': m.notification!.body,
+        });
+        final title = m.notification?.title ??
+            m.data['title']?.toString() ??
+            m.data['heading']?.toString() ??
+            (parsed.isVerificationNotification ? parsed.title : null);
+        final body = m.notification?.body ??
+            m.data['body']?.toString() ??
+            m.data['message']?.toString() ??
+            (parsed.isVerificationNotification ? parsed.message : null);
         if (title != null && title.isNotEmpty) {
           _local.show(
             id: m.hashCode,
@@ -493,6 +735,7 @@ Future<void> initPush() async {
     FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
       handleNotificationPayloadTap(message.data);
     });
+    _topLevelPushListenersAttached = true;
   } catch (e) {
     developer.log('onMessageOpenedApp.listen notice: $e', name: 'FCM');
   }
@@ -739,21 +982,26 @@ class FcmService {
         await syncToken(explicitToken: newToken);
       });
 
-      _onMessageSub = FirebaseMessaging.onMessage.listen((
-        RemoteMessage message,
-      ) {
-        handleForegroundMessageFromPush(message);
-      });
+      if (!_topLevelPushListenersAttached) {
+        _onMessageSub = FirebaseMessaging.onMessage.listen((
+          RemoteMessage message,
+        ) {
+          handleForegroundMessageFromPush(message, refreshBackend: true);
+        });
 
-      _onOpenedAppSub = FirebaseMessaging.onMessageOpenedApp.listen((
-        RemoteMessage message,
-      ) {
-        handleNotificationPayloadTap(message.data);
-      });
+        _onOpenedAppSub = FirebaseMessaging.onMessageOpenedApp.listen((
+          RemoteMessage message,
+        ) {
+          handleNotificationPayloadTap(message.data);
+        });
 
-      final initialMessage = await messaging.getInitialMessage();
-      if (initialMessage != null) {
-        handleNotificationPayloadTap(initialMessage.data);
+        final initialMessage = await messaging.getInitialMessage();
+        if (initialMessage != null) {
+          handleNotificationPayloadTap(initialMessage.data);
+        }
+      }
+      if (_pendingNotificationTapPayload != null) {
+        unawaited(consumePendingNotificationTap());
       }
 
       _initialized = true;
@@ -897,24 +1145,10 @@ class FcmService {
         message.data['routeType'] ??
         message.data['category'] ??
         message.data['eventType'] ??
+        message.data['event'] ??
         message.data['type'] ??
         'BOOKING';
     return raw.toString().trim().toUpperCase();
-  }
-
-  String _extractTitle(RemoteMessage message) {
-    return message.notification?.title ??
-        message.data['title'] ??
-        message.data['heading'] ??
-        'SevaNest Notification';
-  }
-
-  String _extractBody(RemoteMessage message) {
-    return message.notification?.body ??
-        message.data['body'] ??
-        message.data['message'] ??
-        message.data['description'] ??
-        '';
   }
 
   void refreshInboxAndBadge() {
@@ -922,6 +1156,18 @@ class FcmService {
       _ref.read(notificationsStateProvider.notifier).refreshInboxAndBadge();
     } catch (e) {
       developer.log('Failed to refresh notifications state: $e', name: 'FCM');
+    }
+  }
+
+  Future<void> markNotificationReadAndAck(String notificationId) async {
+    if (notificationId.isEmpty) return;
+    try {
+      await _ref
+          .read(notificationsStateProvider.notifier)
+          .markAsRead(notificationId);
+    } catch (_) {
+      await acknowledgePushNotification(notificationId, eventType: 'TAPPED');
+      await markPushNotificationRead(notificationId);
     }
   }
 
@@ -938,21 +1184,49 @@ class FcmService {
         : (message.messageId ??
               'fcm_${DateTime.now().millisecondsSinceEpoch}');
     final category = _extractCategory(message);
-    final title = _extractTitle(message);
-    final body = _extractBody(message);
+    final rawCheckType = (message.data['checkType'] ?? message.data['documentType'])
+        ?.toString()
+        .trim();
+    final rawRemarks =
+        (message.data['remarks'] ??
+                message.data['reviewerRemarks'] ??
+                message.data['reason'])
+            ?.toString()
+            .trim();
+    final parsedItem = NotificationItemModel.fromJson({
+      ...message.data,
+      'id': messageId,
+      'event': message.data['event'] ?? message.data['eventType'] ?? category,
+      'title': message.notification?.title ??
+          message.data['title'] ??
+          message.data['heading'],
+      'body': message.notification?.body ??
+          message.data['body'] ??
+          message.data['message'] ??
+          message.data['description'],
+      if (rawCheckType != null && rawCheckType.isNotEmpty)
+        'checkType': rawCheckType,
+      if (rawRemarks != null && rawRemarks.isNotEmpty) 'remarks': rawRemarks,
+    });
+    final title = parsedItem.title;
+    final body = parsedItem.message;
     final routeId =
+        parsedItem.targetId ??
         message.data['routeId']?.toString() ??
         message.data['targetId']?.toString() ??
         message.data['ticketId']?.toString() ??
         message.data['bookingId']?.toString() ??
         message.data['interviewId']?.toString();
-    final explicitRoute = message.data['route']?.toString().trim();
+    final explicitRoute = message.data['route'] is String
+        ? message.data['route']?.toString().trim()
+        : null;
     final routeType = (explicitRoute != null && explicitRoute.isNotEmpty)
         ? explicitRoute
         : (message.data['routeType']?.toString().trim().isNotEmpty == true
               ? message.data['routeType'].toString().trim()
               : category);
-    final deepLink = _resolveDeepLinkRoute(category, explicitRoute);
+    final deepLink =
+        parsedItem.deepLinkRoute ?? _resolveDeepLinkRoute(category, explicitRoute);
 
     _notifier.updateData(
       (d) => d.copyWith(
@@ -964,7 +1238,7 @@ class FcmService {
     );
     _notifier.addLog('Foreground message: $messageId ($category)');
 
-    final item = NotificationItemModel(
+    final item = parsedItem.copyWith(
       id: messageId,
       title: title,
       message: body,
@@ -979,6 +1253,13 @@ class FcmService {
       _ref.read(notificationsStateProvider.notifier).addNotification(item);
       if (refreshBackend) {
         refreshInboxAndBadge();
+        if (parsedItem.isVerificationNotification) {
+          unawaited(
+            _ref
+                .read(onboardingStateProvider.notifier)
+                .loadInitialProgress(silent: true),
+          );
+        }
       }
     } catch (_) {}
 
@@ -1045,12 +1326,19 @@ class FcmService {
                 messenger.removeCurrentSnackBar(
                   reason: SnackBarClosedReason.action,
                 );
+                unawaited(markNotificationReadAndAck(item.id));
                 unawaited(
-                  _ref
-                      .read(notificationsStateProvider.notifier)
-                      .markAsRead(item.id),
+                  openNotificationTarget(
+                    routeType: routeType,
+                    routeId: routeId,
+                    checkType: parsedItem.checkType,
+                    checkId: parsedItem.checkId,
+                    remarks: parsedItem.remarks,
+                    rejectionCode: parsedItem.rejectionCode,
+                    isActionableEvent: parsedItem.isActionableCorrectionEvent,
+                    explicitRoute: deepLink,
+                  ),
                 );
-                navigateToTargetScreen(routeType, routeId);
               },
             ),
           ),
@@ -1096,6 +1384,7 @@ class FcmService {
       case 'KYC':
         return RouteNames.documents;
       case 'WORKER_ACTIVATED':
+      case 'APPLICATION_APPROVED':
         return RouteNames.jobs;
       case 'PAYMENT':
       case 'EARNINGS':
@@ -1107,6 +1396,9 @@ class FcmService {
       case 'RATING':
         return RouteNames.ratings;
       default:
+        if (_isVerificationNotificationToken(category)) {
+          return RouteNames.verificationStatus;
+        }
         return RouteNames.notifications;
     }
   }

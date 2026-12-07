@@ -115,6 +115,11 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
     if (firstLaunchCompleted) {
       if (_targetRoute != null && (ModalRoute.of(context)?.isCurrent ?? true)) {
         Navigator.of(context).pushReplacementNamed(_targetRoute!);
+        if (authState.status == AuthStatus.authenticated) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            unawaited(consumePendingNotificationTap());
+          });
+        }
       }
       return;
     }
@@ -130,6 +135,11 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
           if (!mounted) return;
           if (ModalRoute.of(context)?.isCurrent ?? true) {
             Navigator.of(context).pushReplacementNamed(_targetRoute ?? RouteNames.login);
+            if (authState.status == AuthStatus.authenticated) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                unawaited(consumePendingNotificationTap());
+              });
+            }
           }
         }
       });
@@ -143,6 +153,9 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
           if (!mounted) return;
           if (ModalRoute.of(context)?.isCurrent ?? true) {
             Navigator.of(context).pushReplacementNamed(_targetRoute!);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              unawaited(consumePendingNotificationTap());
+            });
           }
         }
       });
@@ -157,6 +170,11 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
     if (!mounted) return;
     final route = _targetRoute ?? RouteNames.login;
     Navigator.of(context).pushReplacementNamed(route);
+    if (ref.read(authStateProvider).status == AuthStatus.authenticated) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(consumePendingNotificationTap());
+      });
+    }
   }
 
   Widget _buildCleanNativeSplash() {

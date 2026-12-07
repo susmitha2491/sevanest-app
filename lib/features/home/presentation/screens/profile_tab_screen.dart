@@ -91,13 +91,17 @@ class _ProfileTabScreenState extends ConsumerState<ProfileTabScreen> {
 
     final appStatus = obState.verificationStatus?.applicationStatus
         ?.toUpperCase();
+    final isExplicitlyActive = appStatus == 'ACTIVE';
+    final reopenedChecks =
+        obState.verificationStatus?.actionableReverificationChecks ?? const [];
     final isActionReq =
         appStatus == 'ACTION_REQUIRED' ||
         obProfile?.status == 'ACTION_REQUIRED' ||
-        (obState.verificationStatus?.hasActionableReverification ?? false);
+        (!isExplicitlyActive &&
+            (obState.verificationStatus?.hasActionableReverification ?? false));
     final isVerified =
         !isActionReq &&
-        (appStatus == 'ACTIVE' ||
+        (isExplicitlyActive ||
             appStatus == 'VERIFIED' ||
             obProfile?.status == 'ACTIVE' ||
             obProfile?.status == 'VERIFIED');
@@ -486,6 +490,110 @@ class _ProfileTabScreenState extends ConsumerState<ProfileTabScreen> {
 
               const SizedBox(height: 16),
 
+              if (reopenedChecks.isNotEmpty) ...[
+                Builder(
+                  builder: (context) {
+                    final target = reopenedChecks.first;
+                    final docTitle = target.displayCheckType;
+                    final remarks = target.effectiveRemark.trim();
+                    final reqDate = target.formattedRecheckDate;
+                    return Container(
+                      key: const Key('profileReverificationBanner'),
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFFBEB),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFF59E0B)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.assignment_late_outlined,
+                                color: Color(0xFFB45309),
+                                size: 20,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  reopenedChecks.length == 1
+                                      ? 'Action Required – Re-verification: $docTitle'
+                                      : 'Action Required – ${reopenedChecks.length} Documents',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF92400E),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (remarks.isNotEmpty || reqDate != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              [
+                                if (remarks.isNotEmpty) remarks,
+                                if (reqDate != null) 'Requested: $reqDate',
+                              ].join(' • '),
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: Color(0xFF78350F),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFB45309),
+                                foregroundColor: Colors.white,
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              icon: const Icon(
+                                Icons.upload_file_rounded,
+                                size: 15,
+                              ),
+                              label: Text(
+                                reopenedChecks.length == 1
+                                    ? 'Upload Updated $docTitle'
+                                    : 'Review Documents',
+                              ),
+                              onPressed: () async {
+                                if (reopenedChecks.length == 1) {
+                                  await Navigator.of(context).pushNamed(
+                                    RouteNames.resubmitDocument,
+                                    arguments: {
+                                      'checkType': target.checkType,
+                                      'checkTitle': docTitle,
+                                      'reviewerRemarks': target.effectiveRemark,
+                                      'rejectionCode': target.rejectionCode,
+                                      'isTerminal': target.terminal,
+                                    },
+                                  );
+                                } else {
+                                  await Navigator.of(context)
+                                      .pushNamed(RouteNames.documents);
+                                }
+                                if (context.mounted) {
+                                  await ref
+                                      .read(onboardingStateProvider.notifier)
+                                      .loadInitialProgress(silent: true);
+                                }
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+
               // Contact & Location Details Card (BUG-45)
               Builder(
                 builder: (context) {
@@ -716,8 +824,9 @@ class _ProfileTabScreenState extends ConsumerState<ProfileTabScreen> {
                     _MenuItemTile(
                       icon: Icons.file_copy_outlined,
                       title: 'Documents & Certificates',
-                      subtitle:
-                          'Identity, address, and PCC verification records',
+                      subtitle: reopenedChecks.isNotEmpty
+                          ? 'Action Required – Re-verification (${reopenedChecks.first.displayCheckType})'
+                          : 'Identity, address, and PCC verification records',
                       onTap: () {
                         Navigator.of(context).push(
                           MaterialPageRoute(

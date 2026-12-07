@@ -1,8 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sevanest_worker_app/core/constants/app_colors.dart';
+import 'package:sevanest_worker_app/core/services/fcm_service.dart';
 import 'package:sevanest_worker_app/features/notifications/data/models/notification_model.dart';
 import 'package:sevanest_worker_app/features/notifications/presentation/state/notifications_state.dart';
+import 'package:sevanest_worker_app/features/onboarding/presentation/state/onboarding_state.dart';
+import 'package:sevanest_worker_app/features/verification/data/models/verification_status_model.dart';
+import 'package:sevanest_worker_app/features/verification/domain/entities/kyc_document_category.dart';
 
 /// Screen 23: Notifications Inbox Screen
 /// Matches Figma Screen 23 (`Screen23Notifications.tsx`) pixel-faithfully.
@@ -69,7 +75,14 @@ class _NotificationInboxScreenState
       ),
       body: SafeArea(
         child: RefreshIndicator(
-          onRefresh: () => notifier.loadNotifications(isRefresh: true),
+          onRefresh: () async {
+            await notifier.loadNotifications(isRefresh: true);
+            if (mounted) {
+              await ref
+                  .read(onboardingStateProvider.notifier)
+                  .loadInitialProgress(silent: true);
+            }
+          },
           color: AppColors.teal,
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -112,6 +125,43 @@ class _NotificationInboxScreenState
                 // Notifications List
                 else ...[
                   ...notifications.map((item) => _buildNotificationCard(item)),
+                  if (state.hasMore)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton(
+                          key: const Key('loadMoreNotificationsBtn'),
+                          onPressed: state.isLoadingMore
+                              ? null
+                              : () => notifier.loadMoreNotifications(),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.navy,
+                            side: const BorderSide(color: AppColors.lineWarm),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          child: state.isLoadingMore
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppColors.teal,
+                                  ),
+                                )
+                              : const Text(
+                                  'Load older notifications',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ),
                 ],
                 const SizedBox(height: 32),
               ],
@@ -313,10 +363,32 @@ class _NotificationInboxScreenState
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(16),
         child: InkWell(
-          onTap: () {
+          onTap: () async {
             if (isUnread) notifier.markAsRead(item.id);
-            if (item.actionRoute != null && item.actionRoute!.isNotEmpty) {
-              Navigator.of(
+            if (item.isVerificationNotification) {
+              await openNotificationTarget(
+                navigator: Navigator.of(context),
+                container: ProviderScope.containerOf(context, listen: false),
+                routeType: item.category,
+                routeId: item.targetId,
+                checkType: item.checkType,
+                checkId: item.checkId,
+                remarks: item.remarks,
+                rejectionCode: item.rejectionCode,
+                isActionableEvent: item.isActionableCorrectionEvent,
+                explicitRoute: item.actionRoute,
+              );
+              if (mounted) {
+                await Future.wait([
+                  notifier.loadNotifications(isRefresh: true),
+                  ref
+                      .read(onboardingStateProvider.notifier)
+                      .loadInitialProgress(silent: true),
+                ]);
+              }
+            } else if (item.actionRoute != null &&
+                item.actionRoute!.isNotEmpty) {
+              await Navigator.of(
                 context,
               ).pushNamed(item.actionRoute!, arguments: item.targetId);
             }
@@ -391,6 +463,87 @@ class _NotificationInboxScreenState
                             color: AppColors.textBody,
                             height: 1.45,
                           ),
+                        ),
+                      ],
+                      if (item.isVerificationNotification &&
+                          ((item.checkType != null &&
+                                  item.checkType!.isNotEmpty) ||
+                              (item.rejectionCode != null &&
+                                  item.rejectionCode!.isNotEmpty) ||
+                              item.category.contains('APPLICATION_') ||
+                              item.category.contains('WORKER_ACTIVAT') ||
+                              item.category.contains('SIGN_OFF') ||
+                              item.category.contains('SIGNED_OFF'))) ...[
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            if (item.checkType != null &&
+                                item.checkType!.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.tealTint,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  KycCategoryConfig.displayTitleForCheckType(
+                                    item.checkType!,
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.tealInk,
+                                  ),
+                                ),
+                              )
+                            else if (item.category.contains('APPLICATION_') ||
+                                item.category.contains('WORKER_ACTIVAT') ||
+                                item.category.contains('SIGN_OFF') ||
+                                item.category.contains('SIGNED_OFF'))
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.tealTint,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  'Application Status',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.tealInk,
+                                  ),
+                                ),
+                              ),
+                            if (item.rejectionCode != null &&
+                                item.rejectionCode!.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF3C7),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  'Reason: ${CheckViewModel.formatRejectionCode(item.rejectionCode)}',
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF92400E),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ],
                       const SizedBox(height: 8),
